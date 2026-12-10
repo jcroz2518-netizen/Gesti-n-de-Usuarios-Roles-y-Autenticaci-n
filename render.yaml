@@ -1,0 +1,17 @@
+# Despliegue en Render: New -> Blueprint y elegir este repositorio.
+services:
+  - type: web
+    name: gestion-de-proyectos
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn pagina:app
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.7"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: SEMBRAR_DEMO
+        value: "1"
+      - key: DETRAS_DE_PROXY
+        value: "1"

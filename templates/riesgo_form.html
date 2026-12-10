@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% from "_macros.html" import campo, area, seleccion, csrf with context %}
+{% block titulo %}{{ titulo }}{% endblock %}
+{% block contenido %}
+<div class="row justify-content-center">
+  <div class="col-lg-8">
+    <h1 class="h3 mb-1">{{ titulo }}</h1>
+    <p class="text-muted">Proyecto: <strong>{{ proyecto.nombre }}</strong></p>
+    <div class="card"><div class="card-body">
+      <form method="post">
+        {{ csrf() }}
+        {{ campo("titulo", "Riesgo identificado", "text", datos.get("titulo"), errores) }}
+        {{ area("descripcion", "Descripción (causa y consecuencia)", datos.get("descripcion"), errores) }}
+
+        <div class="row">
+          <div class="col-md-4">{{ seleccion("categoria", "Clasificación", CATEGORIAS_RIESGO, datos.get("categoria"), errores) }}</div>
+          {% for nombre, etiqueta, opciones in [("probabilidad", "Probabilidad", PROBABILIDADES), ("impacto", "Impacto", IMPACTOS)] %}
+          <div class="col-md-4 mb-3">
+            <label class="form-label" for="{{ nombre }}">{{ etiqueta }} (1 a 5)</label>
+            <select id="{{ nombre }}" name="{{ nombre }}" class="form-select{% if errores.get(nombre) %} is-invalid{% endif %}">
+              {% for valor, texto in opciones.items() %}
+              <option value="{{ valor }}" {% if datos.get(nombre)|string == valor %}selected{% endif %}>{{ valor }} · {{ texto }}</option>
+              {% endfor %}
+            </select>
+            {% if errores.get(nombre) %}<div class="invalid-feedback">{{ errores[nombre] }}</div>{% endif %}
+          </div>
+          {% endfor %}
+        </div>
+
+        <div class="alert alert-light border d-flex align-items-center gap-2 py-2" aria-live="polite">
+          Severidad calculada: <strong id="severidad-valor"></strong> <span id="severidad-nivel" class="badge"></span>
+          <span class="small text-muted ms-auto">probabilidad × impacto</span>
+        </div>
+
+        <div class="row">
+          <div class="col-md-4">{{ seleccion("estrategia", "Estrategia", ESTRATEGIAS_RIESGO, datos.get("estrategia"), errores) }}</div>
+          <div class="col-md-4 mb-3">
+            <label class="form-label" for="responsable_id">Responsable</label>
+            <select id="responsable_id" name="responsable_id" class="form-select{% if errores.get('responsable_id') %} is-invalid{% endif %}">
+              <option value="">Sin asignar</option>
+              {% for mi in miembros if mi.activo or mi.id|string == datos.get('responsable_id')|string %}
+              <option value="{{ mi.id }}" {% if datos.get('responsable_id')|string == mi.id|string %}selected{% endif %}>{{ mi.nombre }}</option>
+              {% endfor %}
+            </select>
+            {% if errores.get('responsable_id') %}<div class="invalid-feedback">{{ errores.responsable_id }}</div>{% endif %}
+          </div>
+          <div class="col-md-4">{{ seleccion("estado", "Estado", ESTADOS_RIESGO, datos.get("estado"), errores) }}</div>
+        </div>
+
+        {{ area("plan_mitigacion", "Plan de mitigación (acciones para reducir probabilidad o impacto)", datos.get("plan_mitigacion"), errores) }}
+        {{ area("plan_contingencia", "Plan de contingencia (qué hacer si el riesgo ocurre)", datos.get("plan_contingencia"), errores) }}
+        <div class="form-text mt-n2 mb-3">La mitigación es obligatoria salvo si se acepta el riesgo; la contingencia, si el nivel es alto o crítico.</div>
+
+        <button class="btn btn-primary">Guardar</button>
+        <a href="{{ url_for('riesgos', proyecto_id=proyecto.id) }}" class="btn btn-link">Cancelar</a>
+      </form>
+    </div></div>
+  </div>
+</div>
+
+<script>
+  // Vista previa de la severidad; el valor definitivo lo calcula el servidor.
+  (function () {
+    var niveles = {{ NIVELES_RIESGO|tojson }};
+    var probabilidad = document.getElementById("probabilidad");
+    var impacto = document.getElementById("impacto");
+    function actualizar() {
+      var severidad = probabilidad.value * impacto.value;
+      var nivel = niveles.find(function (n) { return severidad <= n[0]; });
+      document.getElementById("severidad-valor").textContent = severidad;
+      var etiqueta = document.getElementById("severidad-nivel");
+      etiqueta.className = "badge riesgo-" + nivel[1];
+      etiqueta.textContent = nivel[2];
+    }
+    probabilidad.addEventListener("change", actualizar);
+    impacto.addEventListener("change", actualizar);
+    actualizar();
+  })();
+</script>
+{% endblock %}

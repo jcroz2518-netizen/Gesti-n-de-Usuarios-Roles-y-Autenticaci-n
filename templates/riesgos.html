@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, nivel with context %}
+{% block titulo %}Riesgos · {{ proyecto.nombre }}{% endblock %}
+{% block contenido %}
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+  <div>
+    <a href="{{ url_for('dashboard', proyecto_id=proyecto.id) }}" class="small">&larr; Dashboard de {{ proyecto.nombre }}</a>
+    <h1 class="h3 mb-0">Matriz de riesgos</h1>
+  </div>
+  {% if usuario_actual.rol == ADMIN %}
+  <a href="{{ url_for('riesgo_nuevo', proyecto_id=proyecto.id) }}" class="btn btn-primary">Nuevo riesgo</a>
+  {% endif %}
+</div>
+
+<div class="row g-4 mb-4">
+  <div class="col-lg-6">
+    <div class="card h-100"><div class="card-body">
+      <h2 class="h6">Riesgos activos por probabilidad e impacto</h2>
+      <p class="small text-muted">Pulsa una celda para ver sus riesgos.</p>
+      <div class="table-responsive">
+      <table class="matriz-riesgos mx-auto">
+        {% for prob in range(5, 0, -1) %}
+        <tr>
+          {% if loop.first %}<td rowspan="5" class="eje pe-2"><span class="d-inline-block" style="writing-mode: vertical-rl; transform: rotate(180deg)">Probabilidad →</span></td>{% endif %}
+          <td class="eje text-end pe-2">{{ prob }} · {{ PROBABILIDADES[prob|string] }}</td>
+          {% for imp in range(1, 6) %}
+          {% set cantidad = matriz.get((prob, imp), 0) %}
+          {% set seleccionada = filtros.probabilidad == prob|string and filtros.impacto == imp|string %}
+          <td class="celda riesgo-{{ (prob * imp)|nivel_riesgo }}{% if not cantidad %} vacia{% endif %}{% if seleccionada %} seleccionada{% endif %}"
+              title="Probabilidad {{ prob }} × impacto {{ imp }} = severidad {{ prob * imp }}">
+            <a href="{{ url_for('riesgos', proyecto_id=proyecto.id, probabilidad=prob, impacto=imp, estado='activos') }}">{{ cantidad or '' }}</a>
+          </td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+        <tr>
+          <td></td><td></td>
+          {% for imp in range(1, 6) %}<td class="eje text-center pt-1">{{ imp }}<br>{{ IMPACTOS[imp|string] }}</td>{% endfor %}
+        </tr>
+        <tr><td></td><td></td><td colspan="5" class="eje text-center">Impacto →</td></tr>
+      </table>
+      </div>
+    </div></div>
+  </div>
+  <div class="col-lg-6">
+    <div class="card h-100"><div class="card-body">
+      <h2 class="h6">Cómo se calcula la severidad</h2>
+      <p class="small">Severidad = <strong>probabilidad × impacto</strong>, ambos de 1 a 5, así que va de 1 a 25.</p>
+      <table class="table table-sm small mb-3">
+        <thead><tr><th>Nivel</th><th>Severidad</th><th>Qué se exige</th></tr></thead>
+        <tbody>
+          {% set anterior = namespace(limite=0) %}
+          {% for limite, clave, etiqueta in NIVELES_RIESGO %}
+          <tr>
+            <td><span class="badge riesgo-{{ clave }}">{{ etiqueta }}</span></td>
+            <td>{{ anterior.limite + 1 }} a {{ limite }}</td>
+            <td>{% if limite >= 14 %}Plan de mitigación y de contingencia{% else %}Plan de mitigación (salvo si se acepta){% endif %}</td>
+          </tr>
+          {% set anterior.limite = limite %}
+          {% endfor %}
+        </tbody>
+      </table>
+      <p class="small text-muted mb-0">Estrategias: <strong>evitar</strong> (eliminar la causa), <strong>mitigar</strong> (reducir probabilidad o impacto),
+        <strong>transferir</strong> (a un tercero: seguro, proveedor) o <strong>aceptar</strong> (asumirlo con un plan de contingencia).</p>
+    </div></div>
+  </div>
+</div>
+
+<form class="row g-2 mb-3" method="get">
+  {% if filtros.probabilidad %}<input type="hidden" name="probabilidad" value="{{ filtros.probabilidad }}">{% endif %}
+  {% if filtros.impacto %}<input type="hidden" name="impacto" value="{{ filtros.impacto }}">{% endif %}
+  <div class="col-md-4">
+    <select name="categoria" class="form-select" aria-label="Clasificación">
+      <option value="">Todas las clasificaciones</option>
+      {% for clave, texto in CATEGORIAS_RIESGO.items() %}
+      <option value="{{ clave }}" {% if filtros.categoria == clave %}selected{% endif %}>{{ texto }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-3">
+    <select name="estado" class="form-select" aria-label="Estado">
+      <option value="">Todos los estados</option>
+      <option value="activos" {% if filtros.estado == 'activos' %}selected{% endif %}>Activos (sin cerrar)</option>
+      {% for clave, texto in ESTADOS_RIESGO.items() %}
+      <option value="{{ clave }}" {% if filtros.estado == clave %}selected{% endif %}>{{ texto }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-2"><button class="btn btn-outline-secondary w-100">Filtrar</button></div>
+  <div class="col-md-3 d-flex align-items-center small">
+    {% if filtros.probabilidad or filtros.impacto %}
+    Celda P{{ filtros.probabilidad }} × I{{ filtros.impacto }} ·&nbsp;
+    {% endif %}
+    <a href="{{ url_for('riesgos', proyecto_id=proyecto.id) }}">Quitar filtros</a>
+  </div>
+</form>
+
+<div class="table-responsive">
+<table class="table align-middle bg-white">
+  <thead><tr><th>Riesgo</th><th class="text-center">P</th><th class="text-center">I</th><th>Severidad</th><th>Estrategia</th><th>Responsable</th><th>Estado</th>{% if usuario_actual.rol == ADMIN %}<th class="text-end">Acciones</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for ri in riesgos %}
+    <tr>
+      <td>
+        <span class="fw-semibold">{{ ri.titulo }}</span>
+        <div class="small text-muted">{{ CATEGORIAS_RIESGO[ri.categoria] }}</div>
+        {% if ri.descripcion %}<div class="small texto-largo">{{ ri.descripcion }}</div>{% endif %}
+      </td>
+      <td class="text-center">{{ ri.probabilidad }}</td>
+      <td class="text-center">{{ ri.impacto }}</td>
+      <td class="text-nowrap">{{ nivel(ri.severidad) }}</td>
+      <td class="small">
+        <strong>{{ ESTRATEGIAS_RIESGO[ri.estrategia] }}</strong>
+        {% if ri.plan_mitigacion %}<div class="texto-largo"><span class="text-muted">Mitigación:</span> {{ ri.plan_mitigacion }}</div>{% endif %}
+        {% if ri.plan_contingencia %}<div class="texto-largo"><span class="text-muted">Contingencia:</span> {{ ri.plan_contingencia }}</div>{% endif %}
+      </td>
+      <td class="small">{{ ri.responsable or '—' }}</td>
+      <td><span class="badge {{ 'text-bg-secondary' if ri.estado == 'cerrado' else 'text-bg-light border' }}">{{ ESTADOS_RIESGO[ri.estado] }}</span></td>
+      {% if usuario_actual.rol == ADMIN %}
+      <td class="text-end text-nowrap">
+        <a href="{{ url_for('riesgo_editar', proyecto_id=proyecto.id, riesgo_id=ri.id) }}" class="btn btn-sm btn-outline-primary">Editar</a>
+        <form method="post" action="{{ url_for('riesgo_eliminar', proyecto_id=proyecto.id, riesgo_id=ri.id) }}" class="d-inline"
+              onsubmit="return confirm('¿Eliminar el riesgo?');">
+          {{ csrf() }}
+          <button class="btn btn-sm btn-outline-danger">Eliminar</button>
+        </form>
+      </td>
+      {% endif %}
+    </tr>
+  {% else %}
+    <tr><td colspan="8" class="text-center text-muted">No hay riesgos que coincidan.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

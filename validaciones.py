@@ -119,6 +119,8 @@ def validar_proyecto(datos, proyecto_id=None):
     inicio, fin = validar_fechas(datos, errores)
     if leer_numero(datos.get("presupuesto")) is None:
         errores["presupuesto"] = "El presupuesto debe ser un número mayor o igual a 0."
+    if leer_numero(datos.get("tarifa_hora") or "0") is None:
+        errores["tarifa_hora"] = "La tarifa por hora debe ser un número mayor o igual a 0."
     if datos.get("estado") not in base_datos.ESTADOS_PROYECTO:
         errores["estado"] = "Selecciona un estado válido."
     if proyecto_id and inicio:
@@ -187,17 +189,23 @@ def validar_tarea(datos, proyecto_id, tarea=None):
     if leer_numero(datos.get("horas_estimadas"), MAX_HORAS_ESTIMADAS) is None:
         errores["horas_estimadas"] = f"Las horas estimadas deben ser un número entre 0 y {MAX_HORAS_ESTIMADAS}."
 
-    # El responsable es opcional, pero debe ser un miembro activo del equipo del proyecto
-    # (se permite conservar al responsable actual aunque se haya desactivado).
-    responsable_id = datos.get("responsable_id", "")
-    if responsable_id:
-        usuario = base_datos.obtener_usuario(int(responsable_id)) if responsable_id.isdigit() else None
-        sigue_igual = tarea is not None and str(tarea["responsable_id"]) == responsable_id
-        if usuario is None or not base_datos.es_miembro(proyecto_id, usuario["id"]):
-            errores["responsable_id"] = "El responsable debe ser miembro del equipo del proyecto."
-        elif not usuario["activo"] and not sigue_igual:
-            errores["responsable_id"] = "No se pueden asignar tareas a usuarios inactivos."
+    errores["responsable_id"] = validar_responsable(datos, proyecto_id, tarea)
     return {campo: error for campo, error in errores.items() if error}
+
+
+def validar_responsable(datos, proyecto_id, actual=None):
+    """El responsable (de una tarea o un riesgo) es opcional, pero debe ser un miembro activo
+    del equipo del proyecto. Se permite conservar al actual aunque se haya desactivado."""
+    responsable_id = datos.get("responsable_id", "")
+    if not responsable_id:
+        return None
+    usuario = base_datos.obtener_usuario(int(responsable_id)) if responsable_id.isdigit() else None
+    if usuario is None or not base_datos.es_miembro(proyecto_id, usuario["id"]):
+        return "El responsable debe ser miembro del equipo del proyecto."
+    sigue_igual = actual is not None and str(actual["responsable_id"]) == responsable_id
+    if not usuario["activo"] and not sigue_igual:
+        return "No se puede asignar a usuarios inactivos."
+    return None
 
 
 def validar_registro_horas(datos):
@@ -210,4 +218,82 @@ def validar_registro_horas(datos):
     horas = leer_numero(datos.get("horas"), MAX_HORAS_DIA)
     if horas is None or horas == 0:
         errores["horas"] = f"Las horas deben ser un número mayor que 0 y como máximo {MAX_HORAS_DIA}."
+    return {campo: error for campo, error in errores.items() if error}
+
+
+# --- Riesgos, documentos y cierre --------------------------------------------
+EXTENSIONES_PERMITIDAS = {
+    "pdf", "doc", "docx", "odt", "xls", "xlsx", "ods", "ppt", "pptx", "odp",
+    "txt", "md", "csv", "png", "jpg", "jpeg", "gif", "zip",
+}
+PATRON_ENLACE = re.compile(r"^https?://[^\s/$.?#][^\s]*$", re.IGNORECASE)
+
+
+def validar_titulo(titulo):
+    titulo = titulo.strip()
+    if not titulo:
+        return "El título es obligatorio."
+    if len(titulo) < 3 or len(titulo) > 150:
+        return "El título debe tener entre 3 y 150 caracteres."
+    return None
+
+
+def validar_riesgo(datos, proyecto_id, riesgo=None):
+    """La severidad (probabilidad x impacto) no se pide: se calcula.
+    Salvo que se acepte el riesgo, hace falta un plan de mitigación; y los riesgos
+    de nivel alto o crítico necesitan además un plan de contingencia."""
+    errores = {
+        "titulo": validar_titulo(datos.get("titulo", "")),
+        "descripcion": validar_texto_largo(datos.get("descripcion", "")),
+        "plan_mitigacion": validar_texto_largo(datos.get("plan_mitigacion", "")),
+        "plan_contingencia": validar_texto_largo(datos.get("plan_contingencia", "")),
+        "responsable_id": validar_responsable(datos, proyecto_id, riesgo),
+    }
+    if datos.get("categoria") not in base_datos.CATEGORIAS_RIESGO:
+        errores["categoria"] = "Selecciona una clasificación válida."
+    if datos.get("probabilidad") not in base_datos.PROBABILIDADES:
+        errores["probabilidad"] = "La probabilidad debe ser un valor de 1 a 5."
+    if datos.get("impacto") not in base_datos.IMPACTOS:
+        errores["impacto"] = "El impacto debe ser un valor de 1 a 5."
+    if datos.get("estrategia") not in base_datos.ESTRATEGIAS_RIESGO:
+        errores["estrategia"] = "Selecciona una estrategia válida."
+    if datos.get("estado") not in base_datos.ESTADOS_RIESGO:
+        errores["estado"] = "Selecciona un estado válido."
+
+    if datos.get("estrategia") != "aceptar" and not datos.get("plan_mitigacion", "").strip():
+        errores["plan_mitigacion"] = errores["plan_mitigacion"] or "Describe cómo se va a tratar el riesgo."
+    if not errores.get("probabilidad") and not errores.get("impacto"):
+        severidad = int(datos["probabilidad"]) * int(datos["impacto"])
+        if severidad >= 10 and not datos.get("plan_contingencia", "").strip():
+            errores["plan_contingencia"] = (
+                errores["plan_contingencia"] or "Los riesgos de nivel alto o crítico necesitan un plan de contingencia."
+            )
+    return {campo: error for campo, error in errores.items() if error}
+
+
+def extension(nombre):
+    return nombre.rsplit(".", 1)[-1].lower() if "." in nombre else ""
+
+
+def validar_documento(datos, archivo):
+    """archivo es el FileStorage del formulario (o None). Hay que dar un archivo o un enlace, no ambos."""
+    errores = {
+        "titulo": validar_titulo(datos.get("titulo", "")),
+        "descripcion": validar_texto_largo(datos.get("descripcion", ""), 1000),
+    }
+    if datos.get("tipo") not in base_datos.TIPOS_DOCUMENTO:
+        errores["tipo"] = "Selecciona un tipo de documento."
+    if datos.get("fecha") and leer_fecha(datos["fecha"]) is None:
+        errores["fecha"] = "Indica una fecha válida."
+
+    enlace = datos.get("enlace", "").strip()
+    tiene_archivo = archivo is not None and bool(archivo.filename)
+    if enlace and tiene_archivo:
+        errores["enlace"] = "Adjunta un archivo o indica un enlace, no las dos cosas."
+    elif not enlace and not tiene_archivo:
+        errores["archivo"] = "Adjunta un archivo o indica un enlace."
+    elif enlace and (len(enlace) > 500 or not PATRON_ENLACE.match(enlace)):
+        errores["enlace"] = "El enlace debe empezar por http:// o https://."
+    elif tiene_archivo and extension(archivo.filename) not in EXTENSIONES_PERMITIDAS:
+        errores["archivo"] = "Tipo de archivo no permitido. Usa: " + ", ".join(sorted(EXTENSIONES_PERMITIDAS)) + "."
     return {campo: error for campo, error in errores.items() if error}

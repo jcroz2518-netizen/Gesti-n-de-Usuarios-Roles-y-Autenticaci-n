@@ -72,3 +72,15 @@
 {% macro consumo(reales, estimadas) -%}
   <span class="{{ 'text-danger fw-semibold' if reales > estimadas else '' }}">{{ reales|horas }}</span> / {{ estimadas|horas }}
 {%- endmacro %}
+
+{# Severidad de un riesgo (probabilidad x impacto) con el color de su nivel #}
+{% macro nivel(severidad) -%}
+  {%- set clave = severidad|nivel_riesgo -%}
+  <span class="badge riesgo-{{ clave }}">{{ severidad }} · {% for _, c, etiqueta in NIVELES_RIESGO if c == clave %}{{ etiqueta }}{% endfor %}</span>
+{%- endmacro %}
+
+{% macro barra(valor, color="primary", etiqueta="") -%}
+  <div class="progress" role="progressbar" aria-label="{{ etiqueta }}" aria-valuenow="{{ valor }}" aria-valuemin="0" aria-valuemax="100">
+    <div class="progress-bar bg-{{ color }}" style="width: {{ [valor, 100]|min }}%">{{ valor }} %</div>
+  </div>
+{%- endmacro %}

@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "_macros.html" import campo, area, csrf with context %}
+{% block titulo %}Documentación · {{ proyecto.nombre }}{% endblock %}
+{% block contenido %}
+<div class="mb-3">
+  <a href="{{ url_for('dashboard', proyecto_id=proyecto.id) }}" class="small">&larr; Dashboard de {{ proyecto.nombre }}</a>
+  <h1 class="h3 mb-0">Documentación</h1>
+  <p class="text-muted small mb-0">Arquitectura, requisitos, actas y minutas de reunión del proyecto.</p>
+</div>
+
+<div class="d-flex flex-wrap gap-2 mb-3">
+  <a href="{{ url_for('documentos', proyecto_id=proyecto.id) }}" class="btn btn-sm {{ 'btn-secondary' if not tipo else 'btn-outline-secondary' }}">Todos</a>
+  {% for clave, texto in TIPOS_DOCUMENTO.items() %}
+  <a href="{{ url_for('documentos', proyecto_id=proyecto.id, tipo=clave) }}" class="btn btn-sm {{ 'btn-secondary' if tipo == clave else 'btn-outline-secondary' }}">{{ texto }}</a>
+  {% endfor %}
+</div>
+
+<div class="table-responsive mb-4">
+<table class="table align-middle bg-white">
+  <thead><tr><th>Documento</th><th>Tipo</th><th>Fecha</th><th>Subido por</th><th class="text-end">Acciones</th></tr></thead>
+  <tbody>
+  {% for d in documentos %}
+    <tr>
+      <td>
+        {% if d.enlace %}
+        <a href="{{ d.enlace }}" target="_blank" rel="noopener noreferrer" class="fw-semibold">{{ d.titulo }}</a>
+        <span class="small text-muted">· enlace externo ↗</span>
+        {% else %}
+        <a href="{{ url_for('documento_descargar', proyecto_id=proyecto.id, documento_id=d.id) }}" class="fw-semibold">{{ d.titulo }}</a>
+        <span class="small text-muted">· {{ d.nombre_archivo }} ({{ d.tamano|filesizeformat }})</span>
+        {% endif %}
+        {% if d.descripcion %}<div class="small text-muted texto-largo">{{ d.descripcion }}</div>{% endif %}
+      </td>
+      <td><span class="badge text-bg-light border">{{ TIPOS_DOCUMENTO[d.tipo] }}</span></td>
+      <td class="text-nowrap">{{ d.fecha or '—' }}</td>
+      <td class="small">{{ d.autor or '—' }}</td>
+      <td class="text-end">
+        {% if usuario_actual.rol == ADMIN or d.subido_por == usuario_actual.id %}
+        <form method="post" action="{{ url_for('documento_eliminar', proyecto_id=proyecto.id, documento_id=d.id) }}"
+              onsubmit="return confirm('¿Eliminar el documento?');">
+          {{ csrf() }}
+          <button class="btn btn-sm btn-outline-danger">Eliminar</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="5" class="text-center text-muted">No hay documentos{% if tipo %} de este tipo{% endif %}.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+{% if puede_documentar %}
+<h2 class="h4" id="nuevo">Añadir documento</h2>
+<div class="card"><div class="card-body">
+  <form method="post" enctype="multipart/form-data" action="{{ url_for('documentos', proyecto_id=proyecto.id) }}#nuevo">
+    {{ csrf() }}
+    <div class="row">
+      <div class="col-md-6">{{ campo("titulo", "Título", "text", datos.get("titulo"), errores) }}</div>
+      <div class="col-md-3 mb-3">
+        <label class="form-label" for="tipo_documento">Tipo</label>
+        <select id="tipo_documento" name="tipo" class="form-select{% if errores.get('tipo') %} is-invalid{% endif %}">
+          <option value="">— Selecciona —</option>
+          {% for clave, texto in TIPOS_DOCUMENTO.items() %}
+          <option value="{{ clave }}" {% if datos.get('tipo') == clave %}selected{% endif %}>{{ texto }}</option>
+          {% endfor %}
+        </select>
+        {% if errores.get('tipo') %}<div class="invalid-feedback">{{ errores.tipo }}</div>{% endif %}
+      </div>
+      <div class="col-md-3">{{ campo("fecha", "Fecha (reunión, versión...)", "date", datos.get("fecha"), errores) }}</div>
+    </div>
+    {{ area("descripcion", "Descripción (opcional)", datos.get("descripcion"), errores, 2) }}
+    <div class="row">
+      <div class="col-md-6">
+        {{ campo("archivo", "Subir archivo (máx. 10 MB)", "file", "", errores,
+                 accept=".pdf,.doc,.docx,.odt,.xls,.xlsx,.ods,.ppt,.pptx,.odp,.txt,.md,.csv,.png,.jpg,.jpeg,.gif,.zip") }}
+      </div>
+      <div class="col-md-6">
+        {{ campo("enlace", "… o pegar un enlace (Drive, Confluence, repositorio…)", "url", datos.get("enlace"), errores, placeholder="https://") }}
+      </div>
+    </div>
+    <button class="btn btn-primary">Añadir</button>
+  </form>
+</div></div>
+{% endif %}
+{% endblock %}

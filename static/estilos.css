@@ -41,3 +41,47 @@ body {
 .kanban-tarjeta.arrastrando {
   opacity: 0.5;
 }
+
+/* Niveles de riesgo (severidad = probabilidad x impacto) */
+.riesgo-bajo { background-color: #198754; color: #fff; }
+.riesgo-medio { background-color: #ffc107; color: #000; }
+.riesgo-alto { background-color: #fd7e14; color: #000; }
+.riesgo-critico { background-color: #dc3545; color: #fff; }
+
+/* Matriz de riesgos 5 x 5 */
+.matriz-riesgos td.celda {
+  width: 3.25rem;
+  height: 3.25rem;
+  text-align: center;
+  vertical-align: middle;
+  font-weight: 600;
+  border: 2px solid #fff;
+}
+
+.matriz-riesgos td.celda.vacia {
+  opacity: 0.35;
+}
+
+.matriz-riesgos td.celda a {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.matriz-riesgos td.celda.seleccionada {
+  outline: 3px solid #0d6efd;
+  outline-offset: -3px;
+}
+
+.matriz-riesgos .eje {
+  font-size: 0.75rem;
+  color: #6c757d;
+  white-space: nowrap;
+}
+
+/* Dashboard */
+.kpi-valor {
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+}

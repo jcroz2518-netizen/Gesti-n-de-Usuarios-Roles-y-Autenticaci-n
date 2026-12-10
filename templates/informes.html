@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_macros.html" import estado_proyecto, barra, consumo with context %}
+{% block titulo %}Informes{% endblock %}
+{% block contenido %}
+<h1 class="h3">Informes y seguimiento</h1>
+<p class="text-muted">
+  {% if usuario_actual.rol == ADMIN %}Todos los proyectos.{% else %}Proyectos de los que formas parte.{% endif %}
+  Abre el dashboard de un proyecto o descarga su informe ejecutivo en PDF.
+</p>
+
+<div class="row g-3">
+  {% for p, m in resumen %}
+  <div class="col-lg-6">
+    <div class="card h-100"><div class="card-body">
+      <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+        <h2 class="h5 mb-0"><a href="{{ url_for('dashboard', proyecto_id=p.id) }}">{{ p.nombre }}</a></h2>
+        {{ estado_proyecto(p.estado) }}
+      </div>
+      <p class="small text-muted mb-3">{{ p.fecha_inicio }} a {{ p.fecha_fin }} · Presupuesto {{ p.presupuesto|moneda }}</p>
+      <div class="row small g-2 align-items-center">
+        <div class="col-5">Avance de tareas</div>
+        <div class="col-7">{{ barra(m.tareas.avance, "success", "Avance de tareas") }}</div>
+        <div class="col-5">Horas reales / est.</div>
+        <div class="col-7">{{ consumo(m.horas.reales, m.horas.estimadas) }}</div>
+        <div class="col-5">Presupuesto ejecutado</div>
+        <div class="col-7">{{ barra(m.presupuesto.consumo, "danger" if m.presupuesto.consumo > 100 else "primary", "Presupuesto ejecutado") }}</div>
+        <div class="col-5">Riesgos activos</div>
+        <div class="col-7">
+          {{ m.riesgos.activos }}
+          {% if m.riesgos.por_nivel.critico %}<span class="badge riesgo-critico">{{ m.riesgos.por_nivel.critico }} crítico(s)</span>{% endif %}
+        </div>
+      </div>
+      {% if m.alertas %}
+      <p class="small mb-0 mt-3 text-{{ m.alertas[0][0] if m.alertas[0][0] != 'info' else 'secondary' }}">⚠ {{ m.alertas|length }} alerta(s): {{ m.alertas[0][1] }}</p>
+      {% endif %}
+    </div>
+    <div class="card-footer bg-transparent d-flex flex-wrap gap-2">
+      <a href="{{ url_for('dashboard', proyecto_id=p.id) }}" class="btn btn-sm btn-primary">Dashboard</a>
+      <a href="{{ url_for('informe_pdf', proyecto_id=p.id) }}" class="btn btn-sm btn-outline-secondary">Informe PDF</a>
+      <a href="{{ url_for('riesgos', proyecto_id=p.id) }}" class="btn btn-sm btn-outline-secondary">Riesgos</a>
+      <a href="{{ url_for('documentos', proyecto_id=p.id) }}" class="btn btn-sm btn-outline-secondary">Documentación</a>
+    </div>
+    </div>
+  </div>
+  {% else %}
+  <div class="col"><div class="alert alert-secondary mb-0">
+    {% if usuario_actual.rol == ADMIN %}Todavía no hay proyectos. <a href="{{ url_for('proyecto_nuevo') }}">Crea uno</a>.
+    {% else %}Todavía no formas parte del equipo de ningún proyecto.{% endif %}
+  </div></div>
+  {% endfor %}
+</div>
+{% endblock %}

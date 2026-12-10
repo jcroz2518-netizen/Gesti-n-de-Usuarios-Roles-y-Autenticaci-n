@@ -17,6 +17,14 @@
   </div>
 </div>
 
+<div class="d-flex flex-wrap gap-2 mb-3">
+  <a class="btn btn-sm btn-primary" href="{{ url_for('dashboard', proyecto_id=proyecto.id) }}">Dashboard</a>
+  <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('tareas', proyecto=proyecto.id, vista='kanban') }}">Tareas</a>
+  <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('riesgos', proyecto_id=proyecto.id) }}">Riesgos</a>
+  <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('documentos', proyecto_id=proyecto.id) }}">Documentación</a>
+  <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('informe_pdf', proyecto_id=proyecto.id) }}">Informe PDF</a>
+</div>
+
 {# --- Datos generales --- #}
 <div class="row g-3 mb-4">
   <div class="col-lg-8"><div class="card h-100"><div class="card-body">
@@ -30,6 +38,7 @@
       <dt>Inicio</dt><dd>{{ proyecto.fecha_inicio }}</dd>
       <dt>Fin estimado</dt><dd>{{ proyecto.fecha_fin }}</dd>
       <dt>Presupuesto base</dt><dd>{{ proyecto.presupuesto|moneda }}</dd>
+      <dt>Tarifa por hora</dt><dd>{{ proyecto.tarifa_hora|moneda }}</dd>
       <dt>Avance por fases</dt>
       <dd class="mb-0">
         {% set avance = (100 * proyecto.fases_completadas / proyecto.num_fases)|round|int if proyecto.num_fases else 0 %}
