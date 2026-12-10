@@ -1,16 +1,21 @@
 import os
 import secrets
 import smtplib
+import uuid
 from datetime import date, timedelta
 from email.message import EmailMessage
 from functools import wraps
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
+from flask import (Flask, abort, flash, g, make_response, redirect, render_template, request,
+                   send_from_directory, session, url_for)
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash
+from werkzeug.utils import secure_filename
 
 import base_datos
+import informes
 import validaciones
 from base_datos import ADMIN, CLIENTE, DESARROLLADOR
 
@@ -19,10 +24,17 @@ app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-insegura-cambiar")
 app.config["BASE_DATOS"] = base_datos.RUTA_BD
 app.config["CSRF_ACTIVO"] = True
 app.config["CADUCIDAD_ENLACE"] = 3600  # segundos que vale el enlace de recuperación
+app.config["CARPETA_SUBIDAS"] = os.environ.get("CARPETA_SUBIDAS", os.path.join(base_datos.CARPETA, "subidas"))
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # tamaño máximo de un archivo subido (10 MB)
 app.permanent_session_lifetime = timedelta(days=30)  # duración de "Recordarme"
 
+if os.environ.get("DETRAS_DE_PROXY") == "1":
+    # En Render, Railway, etc. el HTTPS lo atiende un proxy; así los enlaces generados usan https://
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
 app.teardown_appcontext(base_datos.cerrar_conexion)
-base_datos.inicializar(app.config["BASE_DATOS"])  # aplica migraciones pendientes al arrancar
+# Aplica las migraciones pendientes al arrancar; con SEMBRAR_DEMO=1 carga también los datos de prueba.
+base_datos.inicializar(app.config["BASE_DATOS"], con_datos=os.environ.get("SEMBRAR_DEMO") == "1")
 
 
 # ---------------------------------------------------------------------------
@@ -64,8 +76,16 @@ def datos_plantillas():
         "usuario_actual": g.get("usuario"), "ADMIN": ADMIN, "DESARROLLADOR": DESARROLLADOR, "CLIENTE": CLIENTE,
         "ESTADOS_PROYECTO": base_datos.ESTADOS_PROYECTO, "ESTADOS_FASE": base_datos.ESTADOS_FASE,
         "ROLES_PROYECTO": base_datos.ROLES_PROYECTO, "PRIORIDADES": base_datos.PRIORIDADES,
-        "ESTADOS_TAREA": base_datos.ESTADOS_TAREA,
+        "ESTADOS_TAREA": base_datos.ESTADOS_TAREA, "CATEGORIAS_RIESGO": base_datos.CATEGORIAS_RIESGO,
+        "PROBABILIDADES": base_datos.PROBABILIDADES, "IMPACTOS": base_datos.IMPACTOS,
+        "ESTRATEGIAS_RIESGO": base_datos.ESTRATEGIAS_RIESGO, "ESTADOS_RIESGO": base_datos.ESTADOS_RIESGO,
+        "NIVELES_RIESGO": base_datos.NIVELES_RIESGO, "TIPOS_DOCUMENTO": base_datos.TIPOS_DOCUMENTO,
     }
+
+
+@app.template_filter("nivel_riesgo")
+def nivel_riesgo(severidad):
+    return base_datos.nivel_riesgo(severidad)
 
 
 @app.template_filter("moneda")
@@ -248,20 +268,11 @@ def restablecer(token):
 
 # ---------------------------------------------------------------------------
 # Panel y secciones por rol
-# Informes es de momento una página de demostración del control de acceso;
-# su módulo se construirá encima.
 # ---------------------------------------------------------------------------
 @app.route("/panel")
 @login_requerido
 def panel():
     return render_template("panel.html")
-
-
-@app.route("/informes")
-@rol_requerido(ADMIN, DESARROLLADOR, CLIENTE)
-def informes():
-    return render_template("seccion.html", titulo="Informes",
-                           texto="Informes, métricas y estado de los proyectos (solo lectura para clientes).")
 
 
 # ---------------------------------------------------------------------------
@@ -374,7 +385,7 @@ def proyectos():
 @app.route("/proyectos/nuevo", methods=["GET", "POST"])
 @rol_requerido(ADMIN)
 def proyecto_nuevo():
-    datos, errores = {"estado": "planificacion", "presupuesto": "0"}, {}
+    datos, errores = {"estado": "planificacion", "presupuesto": "0", "tarifa_hora": "0"}, {}
     if request.method == "POST":
         datos = request.form
         errores = validaciones.validar_proyecto(datos)
@@ -417,7 +428,10 @@ def proyecto_editar(proyecto_id):
 @rol_requerido(ADMIN)
 def proyecto_eliminar(proyecto_id):
     proyecto = proyecto_o_404(proyecto_id)
+    archivos = base_datos.archivos_de_proyecto(proyecto_id)
     base_datos.eliminar_proyecto(proyecto_id)
+    for nombre in archivos:
+        borrar_archivo(nombre)
     flash(f"Proyecto «{proyecto['nombre']}» eliminado.", "success")
     return redirect(url_for("proyectos"))
 
@@ -650,22 +664,243 @@ def registro_eliminar(tarea_id, registro_id):
 
 
 # ---------------------------------------------------------------------------
+# Riesgos, documentación, dashboard e informe ejecutivo
+# El Administrador gestiona todo. Los miembros del equipo (de cualquier rol)
+# consultan los proyectos de los que forman parte, y los desarrolladores
+# miembros pueden además adjuntar documentación.
+# ---------------------------------------------------------------------------
+def proyecto_visible(proyecto_id):
+    proyecto = proyecto_o_404(proyecto_id)
+    if not es_admin() and not base_datos.es_miembro(proyecto_id, g.usuario["id"]):
+        abort(403)
+    return proyecto
+
+
+def puede_documentar(proyecto_id):
+    return es_admin() or (g.usuario["rol"] == DESARROLLADOR and base_datos.es_miembro(proyecto_id, g.usuario["id"]))
+
+
+@app.route("/informes", endpoint="informes")
+@rol_requerido(ADMIN, DESARROLLADOR, CLIENTE)
+def lista_informes():
+    """Resumen de los proyectos visibles, con acceso a su dashboard e informe PDF."""
+    visibles = {p["id"] for p in base_datos.proyectos_de_usuario(None if es_admin() else g.usuario["id"])}
+    proyectos = [p for p in base_datos.listar_proyectos() if p["id"] in visibles]
+    return render_template("informes.html", resumen=[(p, informes.metricas_proyecto(p)) for p in proyectos])
+
+
+@app.route("/proyectos/<int:proyecto_id>/dashboard")
+@login_requerido
+def dashboard(proyecto_id):
+    proyecto = proyecto_visible(proyecto_id)
+    return render_template(
+        "dashboard.html",
+        proyecto=proyecto,
+        m=informes.metricas_proyecto(proyecto),
+        fases=base_datos.listar_fases(proyecto_id),
+        por_persona=base_datos.horas_por_persona(proyecto_id),
+        documentos=base_datos.listar_documentos(proyecto_id)[:5],
+    )
+
+
+@app.route("/proyectos/<int:proyecto_id>/informe.pdf")
+@login_requerido
+def informe_pdf(proyecto_id):
+    proyecto = proyecto_visible(proyecto_id)
+    pdf = informes.generar_pdf(
+        proyecto,
+        informes.metricas_proyecto(proyecto),
+        base_datos.listar_miembros(proyecto_id),
+        base_datos.listar_fases(proyecto_id),
+        base_datos.listar_documentos(proyecto_id),
+    )
+    respuesta = make_response(pdf)
+    respuesta.headers["Content-Type"] = "application/pdf"
+    nombre = secure_filename(proyecto["nombre"]) or "proyecto"
+    respuesta.headers["Content-Disposition"] = f'attachment; filename="informe-{nombre}.pdf"'
+    return respuesta
+
+
+@app.route("/proyectos/<int:proyecto_id>/cerrar", methods=["POST"])
+@rol_requerido(ADMIN)
+def proyecto_cerrar(proyecto_id):
+    proyecto_o_404(proyecto_id)
+    notas = request.form.get("notas_cierre", "")
+    error = validaciones.validar_texto_largo(notas)
+    if error:
+        flash(f"Notas de cierre: {error}", "danger")
+    else:
+        base_datos.cerrar_proyecto(proyecto_id, date.today().isoformat(), notas)
+        flash("Proyecto cerrado: su estado pasa a Finalizado.", "success")
+    return redirect(url_for("dashboard", proyecto_id=proyecto_id) + "#cierre")
+
+
+# --- Matriz de riesgos -------------------------------------------------------
+def riesgo_o_404(proyecto_id, riesgo_id):
+    riesgo = base_datos.obtener_riesgo(proyecto_id, riesgo_id)
+    if riesgo is None:
+        abort(404)
+    return riesgo
+
+
+def formulario_riesgo(titulo, proyecto, datos, errores, riesgo=None):
+    return render_template("riesgo_form.html", titulo=titulo, proyecto=proyecto, datos=datos, errores=errores,
+                           riesgo=riesgo, miembros=base_datos.listar_miembros(proyecto["id"]))
+
+
+@app.route("/proyectos/<int:proyecto_id>/riesgos")
+@login_requerido
+def riesgos(proyecto_id):
+    proyecto = proyecto_visible(proyecto_id)
+    filtros = {campo: request.args.get(campo, "") for campo in ("categoria", "estado", "probabilidad", "impacto")}
+    # La matriz cuenta solo los riesgos activos (sin cerrar) de cada combinación probabilidad x impacto.
+    matriz = {}
+    for riesgo in base_datos.listar_riesgos(proyecto_id, estado="activos"):
+        clave = (riesgo["probabilidad"], riesgo["impacto"])
+        matriz[clave] = matriz.get(clave, 0) + 1
+    return render_template("riesgos.html", proyecto=proyecto, riesgos=base_datos.listar_riesgos(proyecto_id, **filtros),
+                           matriz=matriz, filtros=filtros)
+
+
+@app.route("/proyectos/<int:proyecto_id>/riesgos/nuevo", methods=["GET", "POST"])
+@rol_requerido(ADMIN)
+def riesgo_nuevo(proyecto_id):
+    proyecto = proyecto_o_404(proyecto_id)
+    datos = {"categoria": "tecnico", "probabilidad": "3", "impacto": "3", "estrategia": "mitigar", "estado": "abierto"}
+    errores = {}
+    if request.method == "POST":
+        datos = request.form
+        errores = validaciones.validar_riesgo(datos, proyecto_id)
+        if not errores:
+            base_datos.crear_riesgo(proyecto_id, datos)
+            flash("Riesgo registrado.", "success")
+            return redirect(url_for("riesgos", proyecto_id=proyecto_id))
+    return formulario_riesgo("Nuevo riesgo", proyecto, datos, errores)
+
+
+@app.route("/proyectos/<int:proyecto_id>/riesgos/<int:riesgo_id>/editar", methods=["GET", "POST"])
+@rol_requerido(ADMIN)
+def riesgo_editar(proyecto_id, riesgo_id):
+    proyecto = proyecto_o_404(proyecto_id)
+    riesgo = riesgo_o_404(proyecto_id, riesgo_id)
+    datos, errores = dict(riesgo), {}
+    if request.method == "POST":
+        datos = request.form
+        errores = validaciones.validar_riesgo(datos, proyecto_id, riesgo)
+        if not errores:
+            base_datos.actualizar_riesgo(riesgo_id, datos)
+            flash("Riesgo actualizado.", "success")
+            return redirect(url_for("riesgos", proyecto_id=proyecto_id))
+    return formulario_riesgo("Editar riesgo", proyecto, datos, errores, riesgo)
+
+
+@app.route("/proyectos/<int:proyecto_id>/riesgos/<int:riesgo_id>/eliminar", methods=["POST"])
+@rol_requerido(ADMIN)
+def riesgo_eliminar(proyecto_id, riesgo_id):
+    riesgo_o_404(proyecto_id, riesgo_id)
+    base_datos.eliminar_riesgo(riesgo_id)
+    flash("Riesgo eliminado.", "success")
+    return redirect(url_for("riesgos", proyecto_id=proyecto_id))
+
+
+# --- Documentación -----------------------------------------------------------
+def guardar_archivo(archivo):
+    """Guarda el archivo con un nombre aleatorio (nunca con el que envía el usuario).
+    Devuelve (nombre en disco, tamaño en bytes)."""
+    carpeta = app.config["CARPETA_SUBIDAS"]
+    os.makedirs(carpeta, exist_ok=True)
+    nombre = f"{uuid.uuid4().hex}.{validaciones.extension(archivo.filename)}"
+    ruta = os.path.join(carpeta, nombre)
+    archivo.save(ruta)
+    return nombre, os.path.getsize(ruta)
+
+
+def borrar_archivo(nombre):
+    try:
+        os.remove(os.path.join(app.config["CARPETA_SUBIDAS"], nombre))
+    except FileNotFoundError:
+        pass
+
+
+def documento_o_404(proyecto_id, documento_id):
+    documento = base_datos.obtener_documento(proyecto_id, documento_id)
+    if documento is None:
+        abort(404)
+    return documento
+
+
+@app.route("/proyectos/<int:proyecto_id>/documentos", methods=["GET", "POST"])
+@login_requerido
+def documentos(proyecto_id):
+    proyecto = proyecto_visible(proyecto_id)
+    datos, errores = {}, {}
+    if request.method == "POST":
+        if not puede_documentar(proyecto_id):
+            abort(403)
+        datos = request.form
+        archivo = request.files.get("archivo")
+        errores = validaciones.validar_documento(datos, archivo)
+        if not errores:
+            enlace = datos.get("enlace", "").strip()
+            if enlace:
+                base_datos.crear_documento(proyecto_id, g.usuario["id"], datos, enlace=enlace)
+            else:
+                guardado, tamano = guardar_archivo(archivo)
+                nombre_original = os.path.basename(archivo.filename.replace("\\", "/")).strip()[:200]
+                base_datos.crear_documento(proyecto_id, g.usuario["id"], datos, archivo=guardado,
+                                           nombre_archivo=nombre_original, tamano=tamano)
+            flash("Documento añadido.", "success")
+            return redirect(url_for("documentos", proyecto_id=proyecto_id))
+    tipo = request.args.get("tipo", "")
+    return render_template("documentos.html", proyecto=proyecto, documentos=base_datos.listar_documentos(proyecto_id, tipo),
+                           tipo=tipo, datos=datos, errores=errores, puede_documentar=puede_documentar(proyecto_id))
+
+
+@app.route("/proyectos/<int:proyecto_id>/documentos/<int:documento_id>/descargar")
+@login_requerido
+def documento_descargar(proyecto_id, documento_id):
+    proyecto_visible(proyecto_id)
+    documento = documento_o_404(proyecto_id, documento_id)
+    if not documento["archivo"]:
+        abort(404)
+    return send_from_directory(app.config["CARPETA_SUBIDAS"], documento["archivo"], as_attachment=True,
+                               download_name=documento["nombre_archivo"])
+
+
+@app.route("/proyectos/<int:proyecto_id>/documentos/<int:documento_id>/eliminar", methods=["POST"])
+@login_requerido
+def documento_eliminar(proyecto_id, documento_id):
+    proyecto_visible(proyecto_id)
+    documento = documento_o_404(proyecto_id, documento_id)
+    if not es_admin() and documento["subido_por"] != g.usuario["id"]:
+        abort(403)
+    base_datos.eliminar_documento(documento_id)
+    if documento["archivo"]:
+        borrar_archivo(documento["archivo"])
+    flash("Documento eliminado.", "success")
+    return redirect(url_for("documentos", proyecto_id=proyecto_id))
+
+
+# ---------------------------------------------------------------------------
 # Páginas de error
 # ---------------------------------------------------------------------------
 MENSAJES_ERROR = {
     400: "Petición no válida (el formulario caducó, vuelve a intentarlo).",
     403: "No tienes permiso para acceder a esta página.",
     404: "Página no encontrada.",
+    413: "El archivo supera el tamaño máximo permitido (10 MB).",
 }
 
 
 @app.errorhandler(400)
 @app.errorhandler(403)
 @app.errorhandler(404)
+@app.errorhandler(413)
 def pagina_error(error):
     return render_template("error.html", codigo=error.code, mensaje=MENSAJES_ERROR[error.code]), error.code
 
 
 if __name__ == "__main__":
-    
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    # Para una demostración en clase conviene DEPURAR=0: con la depuración activa,
+    # cualquiera en la misma red podría ver los errores con detalle.
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=os.environ.get("DEPURAR", "1") == "1")

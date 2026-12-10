@@ -17,7 +17,8 @@ CONTRASENA = base_datos.CONTRASENA_PRUEBA
 def app(tmp_path):
     ruta = str(tmp_path / "pruebas.db")
     base_datos.inicializar(ruta, con_datos=True)
-    pagina.app.config.update(BASE_DATOS=ruta, CSRF_ACTIVO=False, TESTING=True)
+    pagina.app.config.update(BASE_DATOS=ruta, CSRF_ACTIVO=False, TESTING=True,
+                           CARPETA_SUBIDAS=str(tmp_path / "subidas"))
     with pagina.app.app_context():
         yield pagina.app
 
@@ -571,3 +572,294 @@ def test_detalle_de_tarea_muestra_desviacion(cliente, admin):
     diseno = tarea("Prototipo de pantallas")  # 28 h reales de 30 estimadas
     respuesta = cliente.get(f"/tareas/{diseno['id']}").data.decode()
     assert "-2 h" in respuesta and "93 %" in respuesta
+
+
+# --- Riesgos y documentación (Hito 4) ----------------------------------------
+import io  # noqa: E402
+from datetime import date  # noqa: E402
+
+import informes  # noqa: E402
+
+
+def riesgo(titulo):
+    for p in base_datos.listar_proyectos():
+        for r in base_datos.listar_riesgos(p["id"]):
+            if r["titulo"] == titulo:
+                return r
+    return None
+
+
+def datos_riesgo(**cambios):
+    datos = {"titulo": "Falta de pruebas automáticas", "descripcion": "", "categoria": "tecnico",
+             "probabilidad": "4", "impacto": "5", "estrategia": "mitigar",
+             "plan_mitigacion": "Cobertura mínima del 80 %", "plan_contingencia": "Congelar el despliegue",
+             "responsable_id": str(usuario("dev@demo.com")["id"]), "estado": "abierto"}
+    datos.update(cambios)
+    return datos
+
+
+def test_seeders_crean_riesgos_documentos_y_tarifas(app):
+    portal = proyecto("Portal de clientes")
+    assert portal["tarifa_hora"] == 350
+    assert len(base_datos.listar_riesgos(portal["id"])) == 5
+    assert len(base_datos.listar_documentos(portal["id"])) == 3
+
+
+@pytest.mark.parametrize("severidad,nivel", [(1, "bajo"), (4, "bajo"), (5, "medio"), (9, "medio"),
+                                             (10, "alto"), (12, "alto"), (15, "critico"), (25, "critico")])
+def test_niveles_de_severidad(severidad, nivel):
+    assert base_datos.nivel_riesgo(severidad) == nivel
+
+
+def test_crear_riesgo_calcula_la_severidad(cliente, admin):
+    portal = proyecto("Portal de clientes")
+    assert cliente.post(f"/proyectos/{portal['id']}/riesgos/nuevo", data=datos_riesgo()).status_code == 302
+    nuevo = riesgo("Falta de pruebas automáticas")
+    assert nuevo["severidad"] == 20
+    respuesta = cliente.get(f"/proyectos/{portal['id']}/riesgos").data.decode()
+    assert "20 · Crítico" in respuesta
+    # Ordenados por severidad: el nuevo (20) va antes que el de 16
+    assert respuesta.index("Falta de pruebas automáticas") < respuesta.index("Retraso en la integración")
+
+
+def test_crear_riesgo_valida_campos(cliente, admin):
+    portal = proyecto("Portal de clientes")
+    datos = datos_riesgo(titulo="", categoria="magia", probabilidad="6", impacto="0", estrategia="rezar",
+                         estado="x", responsable_id=str(usuario("admin@demo.com")["id"]))  # admin no es del Portal
+    texto = cliente.post(f"/proyectos/{portal['id']}/riesgos/nuevo", data=datos).data.decode()
+    for mensaje in ("El título es obligatorio", "clasificación válida", "probabilidad debe ser un valor de 1 a 5",
+                    "impacto debe ser un valor de 1 a 5", "estrategia válida", "estado válido",
+                    "debe ser miembro del equipo"):
+        assert mensaje in texto, mensaje
+
+
+def test_riesgo_exige_planes_segun_estrategia_y_nivel(cliente, admin):
+    portal = proyecto("Portal de clientes")
+    ruta = f"/proyectos/{portal['id']}/riesgos/nuevo"
+    texto = cliente.post(ruta, data=datos_riesgo(plan_mitigacion="", plan_contingencia="")).data.decode()
+    assert "Describe cómo se va a tratar el riesgo" in texto
+    assert "necesitan un plan de contingencia" in texto
+    # Un riesgo bajo que se acepta no necesita ningún plan
+    datos = datos_riesgo(titulo="Riesgo menor aceptado", probabilidad="1", impacto="2", estrategia="aceptar",
+                         plan_mitigacion="", plan_contingencia="")
+    assert cliente.post(ruta, data=datos).status_code == 302
+
+
+def test_editar_y_eliminar_riesgo(cliente, admin):
+    portal = proyecto("Portal de clientes")
+    sobrecosto = riesgo("Sobrecosto por cambios de alcance")
+    base = f"/proyectos/{portal['id']}/riesgos/{sobrecosto['id']}"
+    datos = datos_riesgo(titulo=sobrecosto["titulo"], categoria="financiero", probabilidad="2", impacto="2",
+                         estado="cerrado", responsable_id="")
+    assert cliente.post(f"{base}/editar", data=datos).status_code == 302
+    editado = riesgo("Sobrecosto por cambios de alcance")
+    assert editado["severidad"] == 4 and editado["estado"] == "cerrado" and editado["responsable_id"] is None
+    cliente.post(f"{base}/eliminar")
+    assert riesgo("Sobrecosto por cambios de alcance") is None
+
+
+def test_matriz_filtra_por_celda(cliente, admin):
+    portal = proyecto("Portal de clientes")
+    respuesta = cliente.get(f"/proyectos/{portal['id']}/riesgos?probabilidad=4&impacto=4&estado=activos").data.decode()
+    assert "Retraso en la integración" in respuesta and "Sobrecosto por cambios" not in respuesta
+    # El riesgo cerrado no se cuenta en la matriz ni aparece entre los activos
+    activos = base_datos.listar_riesgos(portal["id"], estado="activos")
+    assert "Caída del proveedor de hosting" not in [r["titulo"] for r in activos]
+
+
+def test_solo_el_admin_gestiona_riesgos(cliente, entrar):
+    entrar("dev@demo.com")
+    portal = proyecto("Portal de clientes")
+    assert cliente.get(f"/proyectos/{portal['id']}/riesgos").status_code == 200  # puede consultarlos
+    assert cliente.post(f"/proyectos/{portal['id']}/riesgos/nuevo", data=datos_riesgo()).status_code == 403
+    sobrecosto = riesgo("Sobrecosto por cambios de alcance")
+    assert cliente.post(f"/proyectos/{portal['id']}/riesgos/{sobrecosto['id']}/eliminar").status_code == 403
+
+
+def test_quitar_miembro_deja_sus_riesgos_sin_responsable(cliente, admin):
+    portal, diego = proyecto("Portal de clientes"), usuario("dev@demo.com")
+    cliente.post(f"/proyectos/{portal['id']}/miembros/{diego['id']}/quitar")
+    assert riesgo("Retraso en la integración con el ERP del cliente")["responsable_id"] is None
+
+
+def test_desarrollador_adjunta_un_enlace(cliente, entrar):
+    entrar("dev@demo.com")
+    portal = proyecto("Portal de clientes")
+    datos = {"titulo": "Repositorio del backend", "tipo": "arquitectura", "enlace": "https://git.example.com/portal"}
+    assert cliente.post(f"/proyectos/{portal['id']}/documentos", data=datos).status_code == 302
+    documento = base_datos.listar_documentos(portal["id"], "arquitectura")[0]
+    assert documento["enlace"] == "https://git.example.com/portal" and documento["archivo"] is None
+    assert documento["subido_por"] == usuario("dev@demo.com")["id"]
+
+
+def test_subir_descargar_y_eliminar_archivo(app, cliente, admin):
+    portal = proyecto("Portal de clientes")
+    ruta = f"/proyectos/{portal['id']}/documentos"
+    datos = {"titulo": "Minuta del sprint 3", "tipo": "minuta", "fecha": "2026-11-20",
+             "archivo": (io.BytesIO(b"Acuerdos del sprint"), "minuta sprint 3.txt")}
+    assert cliente.post(ruta, data=datos, content_type="multipart/form-data").status_code == 302
+    documento = base_datos.listar_documentos(portal["id"], "minuta")[0]
+    assert documento["nombre_archivo"] == "minuta sprint 3.txt" and documento["tamano"] == 19
+    # Se guarda con un nombre aleatorio, no con el que envía el usuario
+    en_disco = os.path.join(app.config["CARPETA_SUBIDAS"], documento["archivo"])
+    assert documento["archivo"].endswith(".txt") and os.path.exists(en_disco)
+
+    descarga = cliente.get(f"{ruta}/{documento['id']}/descargar")
+    assert descarga.data == b"Acuerdos del sprint" and "attachment" in descarga.headers["Content-Disposition"]
+    descarga.close()
+
+    cliente.post(f"{ruta}/{documento['id']}/eliminar")
+    assert base_datos.obtener_documento(portal["id"], documento["id"]) is None and not os.path.exists(en_disco)
+
+
+def test_documento_valida_archivo_y_enlace(cliente, admin):
+    portal = proyecto("Portal de clientes")
+    ruta = f"/proyectos/{portal['id']}/documentos"
+    base = {"titulo": "Documento", "tipo": "otro"}
+    casos = [
+        ({}, "Adjunta un archivo o indica un enlace."),
+        ({"enlace": "javascript:alert(1)"}, "debe empezar por http"),
+        ({"enlace": "https://ok.com", "archivo": (io.BytesIO(b"x"), "a.pdf")}, "no las dos cosas"),
+        ({"archivo": (io.BytesIO(b"MZ"), "virus.exe")}, "Tipo de archivo no permitido"),
+        ({"tipo": "secreto", "enlace": "https://ok.com"}, "Selecciona un tipo de documento"),
+    ]
+    for cambios, mensaje in casos:
+        respuesta = cliente.post(ruta, data=dict(base, **cambios), content_type="multipart/form-data")
+        assert mensaje.encode() in respuesta.data, mensaje
+    assert len(base_datos.listar_documentos(portal["id"])) == 3
+
+
+def test_archivo_demasiado_grande(app, cliente, admin):
+    portal = proyecto("Portal de clientes")
+    maximo = app.config["MAX_CONTENT_LENGTH"]
+    app.config["MAX_CONTENT_LENGTH"] = 1024
+    try:
+        datos = {"titulo": "Enorme", "tipo": "otro", "archivo": (io.BytesIO(b"x" * 4096), "enorme.txt")}
+        respuesta = cliente.post(f"/proyectos/{portal['id']}/documentos", data=datos, content_type="multipart/form-data")
+        assert respuesta.status_code == 413 and "tamaño máximo".encode() in respuesta.data
+    finally:
+        app.config["MAX_CONTENT_LENGTH"] = maximo
+
+
+def test_permisos_de_documentos(cliente, entrar):
+    portal = proyecto("Portal de clientes")
+    acta = next(d for d in base_datos.listar_documentos(portal["id"]) if d["tipo"] == "acta")  # subida por Pedro
+    entrar("cliente@demo.com")
+    assert cliente.get(f"/proyectos/{portal['id']}/documentos").status_code == 200  # el cliente consulta
+    datos = {"titulo": "Del cliente", "tipo": "otro", "enlace": "https://ok.com"}
+    assert cliente.post(f"/proyectos/{portal['id']}/documentos", data=datos).status_code == 403
+    cliente.post("/logout")
+    entrar("dev@demo.com")
+    assert cliente.post(f"/proyectos/{portal['id']}/documentos/{acta['id']}/eliminar").status_code == 403
+
+
+def test_eliminar_proyecto_borra_sus_archivos(app, cliente, admin):
+    portal = proyecto("Portal de clientes")
+    datos = {"titulo": "Diagrama", "tipo": "arquitectura", "archivo": (io.BytesIO(b"png"), "diagrama.png")}
+    cliente.post(f"/proyectos/{portal['id']}/documentos", data=datos, content_type="multipart/form-data")
+    guardado = base_datos.listar_documentos(portal["id"], "arquitectura")[0]["archivo"]
+    cliente.post(f"/proyectos/{portal['id']}/eliminar")
+    assert not os.path.exists(os.path.join(app.config["CARPETA_SUBIDAS"], guardado))
+
+
+# --- Dashboard, informe PDF y cierre (Hito 5) --------------------------------
+def test_metricas_del_proyecto(app):
+    portal = proyecto("Portal de clientes")
+    m = informes.metricas_proyecto(portal, hoy=date(2026, 12, 10))
+    assert m["tareas"]["total"] == 9 and m["tareas"]["concluidas"] == 4 and m["tareas"]["avance"] == 44
+    assert m["horas"]["estimadas"] == 208 and m["horas"]["reales"] == 118 and m["horas"]["pendientes"] == 87
+    p = m["presupuesto"]
+    assert p["ejecutado"] == 118 * 350 and p["saldo"] == 85000 - 118 * 350
+    assert p["previsto"] == (118 + 87) * 350 and p["balance_previsto"] == 85000 - 205 * 350
+    assert m["cronograma"]["duracion"] == 179 and m["cronograma"]["transcurridos"] == 101
+    assert m["riesgos"]["activos"] == 4 and m["riesgos"]["por_nivel"]["critico"] == 1
+    assert ("danger", "Hay 1 riesgo(s) crítico(s) sin cerrar.") in m["alertas"]
+
+
+def test_alertas_de_sobrecosto_y_retraso(app):
+    app_movil = proyecto("App móvil de inventario")
+    datos = dict(app_movil, presupuesto="100", fecha_inicio="2026-01-01", fecha_fin="2026-12-31")
+    base_datos.actualizar_proyecto(app_movil["id"], datos)
+    m = informes.metricas_proyecto(base_datos.obtener_proyecto(app_movil["id"]), hoy=date(2026, 11, 1))
+    assert any("supera el presupuesto" in mensaje for _, mensaje in m["alertas"])
+    assert any("va por detrás del tiempo" in mensaje for _, mensaje in m["alertas"])
+
+
+def test_dashboard_muestra_las_metricas(cliente, admin):
+    portal = proyecto("Portal de clientes")
+    texto = cliente.get(f"/proyectos/{portal['id']}/dashboard").data.decode()
+    for esperado in ("Balance presupuestal", "$ 43,700.00", "44 %", "Avance por fase", "Riesgos activos",
+                     "Hay 1 riesgo(s) crítico(s) sin cerrar.", "Cierre del proyecto"):
+        assert esperado in texto, esperado
+
+
+def test_descargar_informe_pdf(cliente, admin):
+    portal = proyecto("Portal de clientes")
+    respuesta = cliente.get(f"/proyectos/{portal['id']}/informe.pdf")
+    assert respuesta.status_code == 200 and respuesta.mimetype == "application/pdf"
+    assert respuesta.data.startswith(b"%PDF")
+    assert 'filename="informe-Portal_de_clientes.pdf"' in respuesta.headers["Content-Disposition"]
+
+
+def test_informe_pdf_admite_cualquier_texto(app):
+    # Caracteres fuera de latin-1 (guiones largos, comillas tipográficas, emoji) no rompen el PDF
+    app_movil = proyecto("App móvil de inventario")
+    datos = dict(app_movil, descripcion="Fase “uno” — con emoji 🚀 y acentos: ñ, ü", estado="finalizado")
+    base_datos.actualizar_proyecto(app_movil["id"], datos)
+    base_datos.cerrar_proyecto(app_movil["id"], "2026-12-10", "Lecciones — aprendidas")
+    proyecto_cerrado = base_datos.obtener_proyecto(app_movil["id"])
+    pdf = informes.generar_pdf(proyecto_cerrado, informes.metricas_proyecto(proyecto_cerrado), [], [], [])
+    assert pdf.startswith(b"%PDF")
+
+
+def test_cerrar_proyecto(cliente, admin):
+    portal = proyecto("Portal de clientes")
+    respuesta = cliente.post(f"/proyectos/{portal['id']}/cerrar", data={"notas_cierre": "Entregado al cliente."})
+    assert respuesta.headers["Location"].endswith(f"/proyectos/{portal['id']}/dashboard#cierre")
+    cerrado = base_datos.obtener_proyecto(portal["id"])
+    assert cerrado["estado"] == "finalizado" and cerrado["fecha_cierre"] == date.today().isoformat()
+    assert cerrado["notas_cierre"] == "Entregado al cliente."
+    assert f"Proyecto cerrado el {date.today().isoformat()}" in cliente.get(f"/proyectos/{portal['id']}/dashboard").data.decode()
+    # Si se reabre el proyecto, se borra la fecha de cierre
+    datos = dict(DATOS_PROYECTO, nombre="Portal de clientes", fecha_inicio=portal["fecha_inicio"],
+                 fecha_fin=portal["fecha_fin"], estado="activo")
+    cliente.post(f"/proyectos/{portal['id']}/editar", data=datos)
+    assert base_datos.obtener_proyecto(portal["id"])["fecha_cierre"] is None
+
+
+def test_tarifa_por_hora_se_valida(cliente, admin):
+    respuesta = cliente.post("/proyectos/nuevo", data=dict(DATOS_PROYECTO, tarifa_hora="-3"))
+    assert "La tarifa por hora debe ser".encode() in respuesta.data
+    cliente.post("/proyectos/nuevo", data=dict(DATOS_PROYECTO, tarifa_hora="410.5"))
+    assert proyecto("ERP interno")["tarifa_hora"] == 410.5
+
+
+ACCESO_PROYECTOS = [
+    # (usuario, proyecto, código esperado en dashboard / riesgos / documentos / PDF)
+    ("admin@demo.com", "App móvil de inventario", 200),
+    ("dev2@demo.com", "Portal de clientes", 200),       # miembro
+    ("dev2@demo.com", "App móvil de inventario", 403),  # no es miembro
+    ("cliente@demo.com", "Portal de clientes", 200),    # stakeholder del Portal
+    ("cliente@demo.com", "App móvil de inventario", 403),
+]
+
+
+@pytest.mark.parametrize("correo,nombre,codigo", ACCESO_PROYECTOS)
+def test_acceso_a_seguimiento_segun_equipo(cliente, entrar, correo, nombre, codigo):
+    entrar(correo)
+    proyecto_id = proyecto(nombre)["id"]
+    for pagina_proyecto in ("dashboard", "riesgos", "documentos", "informe.pdf"):
+        assert cliente.get(f"/proyectos/{proyecto_id}/{pagina_proyecto}").status_code == codigo, pagina_proyecto
+
+
+def test_informes_lista_solo_proyectos_visibles(cliente, entrar):
+    entrar("cliente@demo.com")
+    texto = cliente.get("/informes").data.decode()
+    assert "Portal de clientes" in texto and "App móvil de inventario" not in texto
+
+
+def test_solo_el_admin_cierra_proyectos(cliente, entrar):
+    entrar("dev@demo.com")
+    portal = proyecto("Portal de clientes")
+    assert cliente.post(f"/proyectos/{portal['id']}/cerrar").status_code == 403
+    assert "Cierre del proyecto" not in cliente.get(f"/proyectos/{portal['id']}/dashboard").data.decode()

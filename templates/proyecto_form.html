@@ -16,8 +16,12 @@
           <div class="col-md-6">{{ campo("fecha_fin", "Fecha de fin estimada", "date", datos.get("fecha_fin"), errores) }}</div>
         </div>
         <div class="row">
-          <div class="col-md-6">{{ campo("presupuesto", "Presupuesto base", "number", datos.get("presupuesto"), errores, min="0", step="0.01") }}</div>
-          <div class="col-md-6">{{ seleccion("estado", "Estado", ESTADOS_PROYECTO, datos.get("estado"), errores) }}</div>
+          <div class="col-md-4">{{ campo("presupuesto", "Presupuesto base", "number", datos.get("presupuesto"), errores, min="0", step="0.01") }}</div>
+          <div class="col-md-4">
+            {{ campo("tarifa_hora", "Tarifa por hora", "number", datos.get("tarifa_hora"), errores, min="0", step="0.01") }}
+            <div class="form-text mt-n2 mb-3">Costo de una hora de trabajo; sirve para el balance presupuestal.</div>
+          </div>
+          <div class="col-md-4">{{ seleccion("estado", "Estado", ESTADOS_PROYECTO, datos.get("estado"), errores) }}</div>
         </div>
 
         <button class="btn btn-primary">Guardar</button>

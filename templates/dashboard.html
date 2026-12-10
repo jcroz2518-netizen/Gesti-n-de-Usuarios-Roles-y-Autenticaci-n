@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, estado_proyecto, estado_fase, barra, consumo, nivel with context %}
+{% block titulo %}Dashboard · {{ proyecto.nombre }}{% endblock %}
+{% block contenido %}
+{% set t, h, p, c, r = m.tareas, m.horas, m.presupuesto, m.cronograma, m.riesgos %}
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+  <div>
+    <a href="{{ url_for('informes') }}" class="small">&larr; Informes</a>
+    <h1 class="h3 mb-0">{{ proyecto.nombre }} {{ estado_proyecto(proyecto.estado) }}</h1>
+    <p class="text-muted small mb-0">{{ proyecto.fecha_inicio }} a {{ proyecto.fecha_fin }}</p>
+  </div>
+  <div class="d-flex flex-wrap gap-2">
+    <a href="{{ url_for('informe_pdf', proyecto_id=proyecto.id) }}" class="btn btn-primary">Descargar informe PDF</a>
+    {% if usuario_actual.rol == ADMIN %}
+    <a href="{{ url_for('proyecto_detalle', proyecto_id=proyecto.id) }}" class="btn btn-outline-secondary">Proyecto</a>
+    {% endif %}
+    {% if usuario_actual.rol in (ADMIN, DESARROLLADOR) %}
+    <a href="{{ url_for('tareas', proyecto=proyecto.id, vista='kanban') }}" class="btn btn-outline-secondary">Tareas</a>
+    {% endif %}
+    <a href="{{ url_for('riesgos', proyecto_id=proyecto.id) }}" class="btn btn-outline-secondary">Riesgos</a>
+    <a href="{{ url_for('documentos', proyecto_id=proyecto.id) }}" class="btn btn-outline-secondary">Documentación</a>
+  </div>
+</div>
+
+{% for color, mensaje in m.alertas %}
+<div class="alert alert-{{ color }} py-2">{{ mensaje }}</div>
+{% else %}
+<div class="alert alert-success py-2">Sin alertas: el proyecto avanza según lo previsto.</div>
+{% endfor %}
+
+{# --- Indicadores clave --- #}
+<div class="row g-3 mb-4">
+  <div class="col-md-6 col-xl-3"><div class="card h-100"><div class="card-body">
+    <div class="text-muted small">Avance de tareas</div>
+    <div class="kpi-valor">{{ t.avance }} %</div>
+    {{ barra(t.avance, "success", "Avance de tareas") }}
+    <div class="small text-muted mt-2">{{ t.concluidas }} de {{ t.total }} tareas concluidas · {{ t.avance_horas }} % de las horas estimadas</div>
+  </div></div></div>
+  <div class="col-md-6 col-xl-3"><div class="card h-100"><div class="card-body">
+    <div class="text-muted small">Horas acumuladas vs. estimadas</div>
+    <div class="kpi-valor">{{ consumo(h.reales, h.estimadas) }}</div>
+    {{ barra(h.consumo, "danger" if h.reales > h.estimadas else "primary", "Horas consumidas") }}
+    <div class="small text-muted mt-2">Faltan {{ h.pendientes|horas }} estimadas por consumir</div>
+  </div></div></div>
+  <div class="col-md-6 col-xl-3"><div class="card h-100"><div class="card-body">
+    <div class="text-muted small">Saldo presupuestal</div>
+    <div class="kpi-valor {{ 'text-danger' if p.saldo < 0 else '' }}">{{ p.saldo|moneda }}</div>
+    {{ barra(p.consumo, "danger" if p.consumo > 100 else "primary", "Presupuesto ejecutado") }}
+    <div class="small text-muted mt-2">Ejecutado {{ p.ejecutado|moneda }} de {{ p.base|moneda }}</div>
+  </div></div></div>
+  <div class="col-md-6 col-xl-3"><div class="card h-100"><div class="card-body">
+    <div class="text-muted small">Cronograma</div>
+    <div class="kpi-valor">{{ c.consumo }} %</div>
+    {{ barra(c.consumo, "secondary", "Tiempo transcurrido") }}
+    <div class="small text-muted mt-2">
+      {{ c.transcurridos }} de {{ c.duracion }} días ·
+      {% if c.vencido %}<span class="text-danger">fecha de fin superada</span>{% else %}quedan {{ c.restantes }}{% endif %}
+    </div>
+  </div></div></div>
+</div>
+
+<div class="row g-3 mb-4">
+  {# --- Balance presupuestal --- #}
+  <div class="col-lg-6"><div class="card h-100"><div class="card-body">
+    <h2 class="h5">Balance presupuestal</h2>
+    {% if not p.tarifa %}
+    <p class="small text-muted">Sin tarifa por hora definida: los costos se calculan como 0.
+      {% if usuario_actual.rol == ADMIN %}<a href="{{ url_for('proyecto_editar', proyecto_id=proyecto.id) }}">Definir tarifa</a>{% endif %}</p>
+    {% endif %}
+    <table class="table table-sm mb-0">
+      <tbody>
+        <tr><td>Presupuesto base</td><td class="text-end">{{ p.base|moneda }}</td></tr>
+        <tr><td>Tarifa por hora</td><td class="text-end">{{ p.tarifa|moneda }}</td></tr>
+        <tr><td>Costo planificado <span class="text-muted small">({{ h.estimadas|horas }} estimadas)</span></td><td class="text-end">{{ p.planificado|moneda }}</td></tr>
+        <tr><td>Costo ejecutado <span class="text-muted small">({{ h.reales|horas }} reales)</span></td><td class="text-end">{{ p.ejecutado|moneda }}</td></tr>
+        <tr class="fw-semibold"><td>Saldo disponible</td><td class="text-end {{ 'text-danger' if p.saldo < 0 else '' }}">{{ p.saldo|moneda }}</td></tr>
+        <tr><td>Costo previsto al cierre <span class="text-muted small">(+{{ h.pendientes|horas }} pendientes)</span></td><td class="text-end">{{ p.previsto|moneda }}</td></tr>
+        <tr class="fw-semibold"><td>Balance previsto al cierre</td><td class="text-end {{ 'text-danger' if p.balance_previsto < 0 else 'text-success' }}">{{ p.balance_previsto|moneda }}</td></tr>
+      </tbody>
+    </table>
+  </div></div></div>
+
+  {# --- Tareas por estado y horas por persona --- #}
+  <div class="col-lg-6"><div class="card h-100"><div class="card-body">
+    <h2 class="h5">Tareas por estado</h2>
+    {% for clave, texto in ESTADOS_TAREA.items() %}
+    {% set cantidad = t.por_estado[clave] %}
+    <div class="d-flex align-items-center gap-2 mb-1 small">
+      <span class="text-nowrap" style="width: 7rem">{{ texto }}</span>
+      <div class="progress flex-grow-1" role="progressbar" aria-label="{{ texto }}" aria-valuenow="{{ cantidad }}" aria-valuemin="0" aria-valuemax="{{ t.total }}">
+        <div class="progress-bar" style="width: {{ (100 * cantidad / t.total) if t.total else 0 }}%"></div>
+      </div>
+      <span class="text-end" style="width: 2rem">{{ cantidad }}</span>
+    </div>
+    {% endfor %}
+
+    <h2 class="h5 mt-4">Horas registradas por persona</h2>
+    {% set maximo = por_persona|map(attribute="horas")|max if por_persona else 0 %}
+    {% for fila in por_persona %}
+    <div class="d-flex align-items-center gap-2 mb-1 small">
+      <span class="text-truncate" style="width: 9rem">{{ fila.nombre }}</span>
+      <div class="progress flex-grow-1" role="progressbar" aria-label="{{ fila.nombre }}" aria-valuenow="{{ fila.horas }}" aria-valuemin="0" aria-valuemax="{{ maximo }}">
+        <div class="progress-bar bg-info" style="width: {{ 100 * fila.horas / maximo }}%"></div>
+      </div>
+      <span class="text-end text-nowrap" style="width: 4rem">{{ fila.horas|horas }}</span>
+    </div>
+    {% else %}
+    <p class="small text-muted mb-0">Todavía no se han registrado horas.</p>
+    {% endfor %}
+  </div></div></div>
+</div>
+
+{# --- Fases --- #}
+<div class="card mb-4"><div class="card-body">
+  <h2 class="h5">Avance por fase</h2>
+  <div class="table-responsive">
+  <table class="table align-middle mb-0">
+    <thead><tr><th>Fase</th><th>Estado</th><th class="text-center">Tareas</th><th style="min-width: 12rem">Horas consumidas</th><th class="text-end">Reales / est.</th></tr></thead>
+    <tbody>
+    {% for f in fases %}
+      <tr>
+        <td>{{ f.orden }}. {{ f.nombre }} <div class="small text-muted">{{ f.fecha_inicio }} a {{ f.fecha_fin }}</div></td>
+        <td>{{ estado_fase(f.estado) }}</td>
+        <td class="text-center">{{ f.num_tareas }}</td>
+        <td>{{ barra((100 * f.horas_reales / f.horas_estimadas)|round|int if f.horas_estimadas else 0, "danger" if f.horas_reales > f.horas_estimadas else "primary", "Horas de " ~ f.nombre) }}</td>
+        <td class="text-end text-nowrap">{{ consumo(f.horas_reales, f.horas_estimadas) }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="text-center text-muted">El proyecto no tiene fases.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div></div>
+
+<div class="row g-3 mb-4">
+  {# --- Riesgos --- #}
+  <div class="col-lg-7"><div class="card h-100"><div class="card-body">
+    <div class="d-flex justify-content-between align-items-center">
+      <h2 class="h5 mb-0">Riesgos activos</h2>
+      <a href="{{ url_for('riesgos', proyecto_id=proyecto.id) }}" class="small">Ver matriz</a>
+    </div>
+    <div class="d-flex flex-wrap gap-2 my-2">
+      {% for _, clave, etiqueta in NIVELES_RIESGO|reverse %}
+      <span class="badge riesgo-{{ clave }}">{{ etiqueta }}: {{ r.por_nivel[clave] }}</span>
+      {% endfor %}
+    </div>
+    <ul class="list-unstyled mb-0 small">
+      {% for ri in r.principales %}
+      <li class="d-flex justify-content-between gap-2 border-top py-1">
+        <span>{{ ri.titulo }} <span class="text-muted">· {{ CATEGORIAS_RIESGO[ri.categoria] }}</span></span>
+        {{ nivel(ri.severidad) }}
+      </li>
+      {% else %}
+      <li class="text-muted">No hay riesgos activos.</li>
+      {% endfor %}
+    </ul>
+  </div></div></div>
+
+  {# --- Documentación --- #}
+  <div class="col-lg-5"><div class="card h-100"><div class="card-body">
+    <div class="d-flex justify-content-between align-items-center">
+      <h2 class="h5 mb-0">Documentación reciente</h2>
+      <a href="{{ url_for('documentos', proyecto_id=proyecto.id) }}" class="small">Ver todo</a>
+    </div>
+    <ul class="list-unstyled mb-0 mt-2 small">
+      {% for d in documentos %}
+      <li class="border-top py-1">{{ d.titulo }} <span class="text-muted">· {{ TIPOS_DOCUMENTO[d.tipo] }}{% if d.fecha %} · {{ d.fecha }}{% endif %}</span></li>
+      {% else %}
+      <li class="text-muted">No hay documentos.</li>
+      {% endfor %}
+    </ul>
+  </div></div></div>
+</div>
+
+{# --- Cierre del proyecto --- #}
+{% if proyecto.estado == 'finalizado' and proyecto.fecha_cierre %}
+<div class="card border-success mb-4" id="cierre"><div class="card-body">
+  <h2 class="h5 text-success">Proyecto cerrado el {{ proyecto.fecha_cierre }}</h2>
+  <p class="texto-largo mb-0">{{ proyecto.notas_cierre or 'Sin notas de cierre.' }}</p>
+</div></div>
+{% elif usuario_actual.rol == ADMIN %}
+{% set fases_abiertas = fases|rejectattr("estado", "equalto", "completada")|list|length %}
+<div class="card mb-4" id="cierre"><div class="card-body">
+  <h2 class="h5">Cierre del proyecto</h2>
+  <p class="small text-muted">Antes de cerrar, revisa lo que queda pendiente. Al cerrar, el estado pasa a <em>Finalizado</em> y las notas aparecen en el informe PDF.</p>
+  <ul class="small">
+    <li class="{{ 'text-success' if t.total == t.concluidas else 'text-warning' }}">{{ t.total - t.concluidas }} tarea(s) sin concluir</li>
+    <li class="{{ 'text-success' if not fases_abiertas else 'text-warning' }}">{{ fases_abiertas }} fase(s) sin completar</li>
+    <li class="{{ 'text-success' if not r.activos else 'text-warning' }}">{{ r.activos }} riesgo(s) sin cerrar</li>
+  </ul>
+  <form method="post" action="{{ url_for('proyecto_cerrar', proyecto_id=proyecto.id) }}"
+        onsubmit="return confirm('¿Cerrar el proyecto? Su estado pasará a Finalizado.');">
+    {{ csrf() }}
+    <label class="form-label" for="notas_cierre">Notas de cierre / lecciones aprendidas</label>
+    <textarea id="notas_cierre" name="notas_cierre" rows="3" class="form-control mb-2" maxlength="2000"></textarea>
+    <button class="btn btn-outline-success">Cerrar proyecto</button>
+  </form>
+</div></div>
+{% endif %}
+{% endblock %}

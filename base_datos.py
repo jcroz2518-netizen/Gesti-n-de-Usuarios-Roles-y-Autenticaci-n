@@ -118,6 +118,54 @@ MIGRACIONES = [
     CREATE INDEX idx_tareas_responsable ON tareas (responsable_id);
     CREATE INDEX idx_registros_tarea ON registros_horas (tarea_id);
     """,
+    # 4 - tarifa y cierre del proyecto, matriz de riesgos y documentación
+    """
+    ALTER TABLE proyectos ADD COLUMN tarifa_hora REAL NOT NULL DEFAULT 0 CHECK (tarifa_hora >= 0);
+    ALTER TABLE proyectos ADD COLUMN fecha_cierre TEXT;
+    ALTER TABLE proyectos ADD COLUMN notas_cierre TEXT NOT NULL DEFAULT '';
+
+    CREATE TABLE riesgos (
+        id                INTEGER PRIMARY KEY AUTOINCREMENT,
+        proyecto_id       INTEGER NOT NULL REFERENCES proyectos(id) ON DELETE CASCADE,
+        titulo            TEXT NOT NULL,
+        descripcion       TEXT NOT NULL DEFAULT '',
+        categoria         TEXT NOT NULL
+                          CHECK (categoria IN ('tecnico', 'financiero', 'personal', 'cronograma',
+                                               'alcance', 'legal', 'externo')),
+        probabilidad      INTEGER NOT NULL CHECK (probabilidad BETWEEN 1 AND 5),
+        impacto           INTEGER NOT NULL CHECK (impacto BETWEEN 1 AND 5),
+        estrategia        TEXT NOT NULL DEFAULT 'mitigar'
+                          CHECK (estrategia IN ('evitar', 'mitigar', 'transferir', 'aceptar')),
+        plan_mitigacion   TEXT NOT NULL DEFAULT '',
+        plan_contingencia TEXT NOT NULL DEFAULT '',
+        responsable_id    INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+        estado            TEXT NOT NULL DEFAULT 'abierto'
+                          CHECK (estado IN ('abierto', 'en_tratamiento', 'cerrado')),
+        creado            TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        actualizado       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Cada documento es un archivo subido o un enlace externo, nunca las dos cosas.
+    CREATE TABLE documentos (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        proyecto_id    INTEGER NOT NULL REFERENCES proyectos(id) ON DELETE CASCADE,
+        titulo         TEXT NOT NULL,
+        tipo           TEXT NOT NULL
+                       CHECK (tipo IN ('arquitectura', 'requisitos', 'diseno', 'acta', 'minuta', 'manual', 'otro')),
+        descripcion    TEXT NOT NULL DEFAULT '',
+        fecha          TEXT,
+        enlace         TEXT,
+        archivo        TEXT,
+        nombre_archivo TEXT,
+        tamano         INTEGER,
+        subido_por     INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+        creado         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK ((enlace IS NULL) != (archivo IS NULL))
+    );
+
+    CREATE INDEX idx_riesgos_proyecto ON riesgos (proyecto_id);
+    CREATE INDEX idx_documentos_proyecto ON documentos (proyecto_id);
+    """,
 ]
 
 ESTADOS_PROYECTO = {
@@ -163,6 +211,55 @@ ESTADOS_TAREA = {
     "concluida": "Concluida",
 }
 
+CATEGORIAS_RIESGO = {
+    "tecnico": "Técnico",
+    "financiero": "Financiero",
+    "personal": "Personal",
+    "cronograma": "Cronograma",
+    "alcance": "Alcance / requisitos",
+    "legal": "Legal / normativo",
+    "externo": "Externo / proveedores",
+}
+
+PROBABILIDADES = {"1": "Muy baja", "2": "Baja", "3": "Media", "4": "Alta", "5": "Muy alta"}
+IMPACTOS = {"1": "Insignificante", "2": "Menor", "3": "Moderado", "4": "Mayor", "5": "Catastrófico"}
+
+ESTRATEGIAS_RIESGO = {
+    "evitar": "Evitar",
+    "mitigar": "Mitigar",
+    "transferir": "Transferir",
+    "aceptar": "Aceptar",
+}
+
+ESTADOS_RIESGO = {
+    "abierto": "Abierto",
+    "en_tratamiento": "En tratamiento",
+    "cerrado": "Cerrado",
+}
+
+# Severidad = probabilidad x impacto (de 1 a 25). (límite superior, clave, etiqueta)
+NIVELES_RIESGO = [
+    (4, "bajo", "Bajo"),
+    (9, "medio", "Medio"),
+    (14, "alto", "Alto"),
+    (25, "critico", "Crítico"),
+]
+
+
+def nivel_riesgo(severidad):
+    return next(clave for limite, clave, _ in NIVELES_RIESGO if severidad <= limite)
+
+
+TIPOS_DOCUMENTO = {
+    "arquitectura": "Arquitectura",
+    "requisitos": "Requisitos",
+    "diseno": "Diseño",
+    "acta": "Acta de reunión",
+    "minuta": "Minuta de reunión",
+    "manual": "Manual",
+    "otro": "Otro",
+}
+
 # ---------------------------------------------------------------------------
 # Datos de prueba
 # ---------------------------------------------------------------------------
@@ -204,6 +301,44 @@ PROYECTOS_PRUEBA = [
 
 # (proyecto, fase, título, prioridad, responsable, estado, horas estimadas, [(fecha, horas, nota)])
 # Las horas las registra el responsable de la tarea.
+# Tarifa por hora de los proyectos de prueba, para el balance presupuestal
+TARIFAS_PRUEBA = {"Portal de clientes": 350, "App móvil de inventario": 300}
+
+# (proyecto, título, categoría, probabilidad, impacto, estrategia, mitigación, contingencia, responsable, estado)
+RIESGOS_PRUEBA = [
+    ("Portal de clientes", "Retraso en la integración con el ERP del cliente", "tecnico", 4, 4, "mitigar",
+     "Reuniones semanales con TI del cliente y entorno de pruebas desde el segundo sprint.",
+     "Intercambiar datos con archivos CSV mientras se termina la API.", "dev@demo.com", "en_tratamiento"),
+    ("Portal de clientes", "Sobrecosto por cambios de alcance", "financiero", 3, 4, "evitar",
+     "Control de cambios formal firmado por el cliente.",
+     "Negociar con el comité una ampliación del presupuesto.", "pm@demo.com", "abierto"),
+    ("Portal de clientes", "Vulnerabilidades en la autenticación", "tecnico", 2, 5, "mitigar",
+     "Revisión de seguridad y pruebas OWASP antes del despliegue.",
+     "Desactivar el acceso público y publicar un parche urgente.", "dev@demo.com", "abierto"),
+    ("Portal de clientes", "Rotación de personal del equipo", "personal", 2, 4, "mitigar",
+     "Documentar el código y hacer revisiones cruzadas.", "Bolsa de horas con un proveedor externo.",
+     "pm@demo.com", "abierto"),
+    ("Portal de clientes", "Caída del proveedor de hosting", "externo", 1, 3, "transferir",
+     "Contrato con un SLA del 99,9 %.", "Restaurar la copia de seguridad en otro proveedor.", None, "cerrado"),
+    ("App móvil de inventario", "Requisitos poco claros del almacén", "alcance", 4, 3, "mitigar",
+     "Talleres con los usuarios y prototipos validados.", "Reservar un sprint para ajustes.",
+     "admin@demo.com", "abierto"),
+    ("App móvil de inventario", "Lectores de código incompatibles", "tecnico", 3, 3, "aceptar",
+     "", "Comprar lectores homologados por el fabricante.", "dev@demo.com", "abierto"),
+]
+
+# (proyecto, título, tipo, fecha, enlace, descripción, subido por)
+DOCUMENTOS_PRUEBA = [
+    ("Portal de clientes", "Acta de inicio del proyecto", "acta", "2026-09-01",
+     "https://example.com/portal/acta-de-inicio", "Alcance, presupuesto y equipo aprobados.", "pm@demo.com"),
+    ("Portal de clientes", "Diagrama de arquitectura (modelo C4)", "arquitectura", "2026-10-05",
+     "https://example.com/portal/arquitectura-c4", "Contexto, contenedores y componentes.", "dev@demo.com"),
+    ("Portal de clientes", "Minuta de la revisión de diseño", "minuta", "2026-10-30",
+     "https://example.com/portal/minuta-revision-diseno", "Acuerdos sobre las pantallas de pedidos.", "pm@demo.com"),
+    ("App móvil de inventario", "Especificación de requisitos (borrador)", "requisitos", "2026-12-01",
+     "https://example.com/inventario/requisitos", "", "admin@demo.com"),
+]
+
 TAREAS_PRUEBA = [
     ("Portal de clientes", "Análisis de requisitos", "Entrevistas con el cliente", "media", "pm@demo.com",
      "concluida", 16, [("2026-09-08", 6, "Reunión con atención al cliente"), ("2026-09-10", 8, "")]),
@@ -313,6 +448,45 @@ def sembrar_tareas(conexion):
     return creadas
 
 
+def sembrar_riesgos_y_documentos(conexion):
+    """Solo carga riesgos, documentos y tarifas de prueba si todavía no hay ningún riesgo.
+    Se salta lo que apunta a un proyecto que ya no existe."""
+    if conexion.execute("SELECT 1 FROM riesgos").fetchone():
+        return 0
+
+    def id_proyecto(nombre):
+        fila = conexion.execute("SELECT id FROM proyectos WHERE nombre = ?", (nombre,)).fetchone()
+        return fila["id"] if fila else None
+
+    def id_usuario(correo):
+        fila = conexion.execute("SELECT id FROM usuarios WHERE correo = ?", (correo or "",)).fetchone()
+        return fila["id"] if fila else None
+
+    for nombre, tarifa in TARIFAS_PRUEBA.items():
+        conexion.execute("UPDATE proyectos SET tarifa_hora = ? WHERE nombre = ? AND tarifa_hora = 0", (tarifa, nombre))
+    creados = 0
+    for proyecto, titulo, categoria, prob, impacto, estrategia, mitigacion, contingencia, correo, estado in RIESGOS_PRUEBA:
+        if id_proyecto(proyecto) is None:
+            continue
+        conexion.execute(
+            "INSERT INTO riesgos (proyecto_id, titulo, categoria, probabilidad, impacto, estrategia, "
+            "plan_mitigacion, plan_contingencia, responsable_id, estado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (id_proyecto(proyecto), titulo, categoria, prob, impacto, estrategia, mitigacion, contingencia,
+             id_usuario(correo), estado),
+        )
+        creados += 1
+    for proyecto, titulo, tipo, fecha, enlace, descripcion, correo in DOCUMENTOS_PRUEBA:
+        if id_proyecto(proyecto) is None:
+            continue
+        conexion.execute(
+            "INSERT INTO documentos (proyecto_id, titulo, tipo, fecha, enlace, descripcion, subido_por) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (id_proyecto(proyecto), titulo, tipo, fecha, enlace, descripcion, id_usuario(correo)),
+        )
+    conexion.commit()
+    return creados
+
+
 def inicializar(ruta=RUTA_BD, con_datos=False):
     conexion = abrir(ruta)
     migrar(conexion)
@@ -320,6 +494,7 @@ def inicializar(ruta=RUTA_BD, con_datos=False):
         sembrar(conexion)
         sembrar_proyectos(conexion)
         sembrar_tareas(conexion)
+        sembrar_riesgos_y_documentos(conexion)
     conexion.close()
 
 
@@ -445,6 +620,7 @@ def valores_proyecto(datos):
         datos["fecha_fin"],
         float(datos["presupuesto"]),
         datos["estado"],
+        float(datos.get("tarifa_hora") or 0),
     )
 
 
@@ -467,8 +643,8 @@ def obtener_proyecto(proyecto_id):
 def crear_proyecto(datos):
     conexion = obtener_conexion()
     cursor = conexion.execute(
-        "INSERT INTO proyectos (nombre, descripcion, objetivos, fecha_inicio, fecha_fin, presupuesto, estado) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO proyectos (nombre, descripcion, objetivos, fecha_inicio, fecha_fin, presupuesto, estado, "
+        "tarifa_hora) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         valores_proyecto(datos),
     )
     conexion.commit()
@@ -476,11 +652,24 @@ def crear_proyecto(datos):
 
 
 def actualizar_proyecto(proyecto_id, datos):
+    """Si el proyecto deja de estar Finalizado, se borra la fecha de cierre."""
     conexion = obtener_conexion()
     conexion.execute(
         "UPDATE proyectos SET nombre = ?, descripcion = ?, objetivos = ?, fecha_inicio = ?, fecha_fin = ?, "
-        "presupuesto = ?, estado = ? WHERE id = ?",
+        "presupuesto = ?, estado = ?, tarifa_hora = ? WHERE id = ?",
         valores_proyecto(datos) + (proyecto_id,),
+    )
+    conexion.execute(
+        "UPDATE proyectos SET fecha_cierre = NULL WHERE id = ? AND estado != 'finalizado'", (proyecto_id,)
+    )
+    conexion.commit()
+
+
+def cerrar_proyecto(proyecto_id, fecha, notas):
+    conexion = obtener_conexion()
+    conexion.execute(
+        "UPDATE proyectos SET estado = 'finalizado', fecha_cierre = ?, notas_cierre = ? WHERE id = ?",
+        (fecha, notas.strip(), proyecto_id),
     )
     conexion.commit()
 
@@ -530,7 +719,7 @@ def asignar_miembro(proyecto_id, usuario_id, rol_proyecto):
 
 
 def quitar_miembro(proyecto_id, usuario_id):
-    """Lo saca del equipo y deja sin responsable sus tareas de ese proyecto (sus horas se conservan)."""
+    """Lo saca del equipo y deja sin responsable sus tareas y riesgos de ese proyecto (sus horas se conservan)."""
     conexion = obtener_conexion()
     conexion.execute(
         "DELETE FROM miembros_proyecto WHERE proyecto_id = ? AND usuario_id = ?", (proyecto_id, usuario_id)
@@ -538,6 +727,10 @@ def quitar_miembro(proyecto_id, usuario_id):
     conexion.execute(
         "UPDATE tareas SET responsable_id = NULL "
         "WHERE responsable_id = ? AND fase_id IN (SELECT id FROM fases WHERE proyecto_id = ?)",
+        (usuario_id, proyecto_id),
+    )
+    conexion.execute(
+        "UPDATE riesgos SET responsable_id = NULL WHERE responsable_id = ? AND proyecto_id = ?",
         (usuario_id, proyecto_id),
     )
     conexion.commit()
@@ -770,6 +963,138 @@ def eliminar_registro(registro_id):
     conexion.commit()
 
 
+def horas_por_persona(proyecto_id):
+    """Horas reales registradas en el proyecto, agrupadas por quién las registró."""
+    return obtener_conexion().execute(
+        "SELECT COALESCE(u.nombre, 'Usuario eliminado') AS nombre, SUM(h.horas) AS horas "
+        "FROM registros_horas h JOIN tareas t ON t.id = h.tarea_id JOIN fases f ON f.id = t.fase_id "
+        "LEFT JOIN usuarios u ON u.id = h.usuario_id WHERE f.proyecto_id = ? "
+        "GROUP BY h.usuario_id ORDER BY horas DESC",
+        (proyecto_id,),
+    ).fetchall()
+
+
+# --- Riesgos -----------------------------------------------------------------
+CONSULTA_RIESGO = """
+    SELECT r.*, r.probabilidad * r.impacto AS severidad, u.nombre AS responsable
+    FROM riesgos r LEFT JOIN usuarios u ON u.id = r.responsable_id
+"""
+
+
+def valores_riesgo(datos):
+    return (
+        datos["titulo"].strip(),
+        datos.get("descripcion", "").strip(),
+        datos["categoria"],
+        int(datos["probabilidad"]),
+        int(datos["impacto"]),
+        datos["estrategia"],
+        datos.get("plan_mitigacion", "").strip(),
+        datos.get("plan_contingencia", "").strip(),
+        int(datos["responsable_id"]) if datos.get("responsable_id") else None,
+        datos["estado"],
+    )
+
+
+def listar_riesgos(proyecto_id, categoria="", estado="", probabilidad="", impacto=""):
+    """Ordenados de mayor a menor severidad."""
+    sql = CONSULTA_RIESGO + " WHERE r.proyecto_id = ?"
+    parametros = [proyecto_id]
+    if categoria in CATEGORIAS_RIESGO:
+        sql += " AND r.categoria = ?"
+        parametros.append(categoria)
+    if estado in ESTADOS_RIESGO:
+        sql += " AND r.estado = ?"
+        parametros.append(estado)
+    elif estado == "activos":
+        sql += " AND r.estado != 'cerrado'"
+    for columna, valor in (("probabilidad", probabilidad), ("impacto", impacto)):
+        if valor in PROBABILIDADES:
+            sql += f" AND r.{columna} = ?"
+            parametros.append(int(valor))
+    return obtener_conexion().execute(sql + " ORDER BY severidad DESC, r.impacto DESC, r.id", parametros).fetchall()
+
+
+def obtener_riesgo(proyecto_id, riesgo_id):
+    return obtener_conexion().execute(
+        CONSULTA_RIESGO + " WHERE r.proyecto_id = ? AND r.id = ?", (proyecto_id, riesgo_id)
+    ).fetchone()
+
+
+def crear_riesgo(proyecto_id, datos):
+    conexion = obtener_conexion()
+    cursor = conexion.execute(
+        "INSERT INTO riesgos (titulo, descripcion, categoria, probabilidad, impacto, estrategia, plan_mitigacion, "
+        "plan_contingencia, responsable_id, estado, proyecto_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        valores_riesgo(datos) + (proyecto_id,),
+    )
+    conexion.commit()
+    return cursor.lastrowid
+
+
+def actualizar_riesgo(riesgo_id, datos):
+    conexion = obtener_conexion()
+    conexion.execute(
+        "UPDATE riesgos SET titulo = ?, descripcion = ?, categoria = ?, probabilidad = ?, impacto = ?, "
+        "estrategia = ?, plan_mitigacion = ?, plan_contingencia = ?, responsable_id = ?, estado = ?, "
+        "actualizado = CURRENT_TIMESTAMP WHERE id = ?",
+        valores_riesgo(datos) + (riesgo_id,),
+    )
+    conexion.commit()
+
+
+def eliminar_riesgo(riesgo_id):
+    conexion = obtener_conexion()
+    conexion.execute("DELETE FROM riesgos WHERE id = ?", (riesgo_id,))
+    conexion.commit()
+
+
+# --- Documentos --------------------------------------------------------------
+def listar_documentos(proyecto_id, tipo=""):
+    sql = (
+        "SELECT d.*, u.nombre AS autor FROM documentos d LEFT JOIN usuarios u ON u.id = d.subido_por "
+        "WHERE d.proyecto_id = ?"
+    )
+    parametros = [proyecto_id]
+    if tipo in TIPOS_DOCUMENTO:
+        sql += " AND d.tipo = ?"
+        parametros.append(tipo)
+    return obtener_conexion().execute(sql + " ORDER BY COALESCE(d.fecha, d.creado) DESC, d.id DESC", parametros).fetchall()
+
+
+def obtener_documento(proyecto_id, documento_id):
+    return obtener_conexion().execute(
+        "SELECT * FROM documentos WHERE proyecto_id = ? AND id = ?", (proyecto_id, documento_id)
+    ).fetchone()
+
+
+def crear_documento(proyecto_id, usuario_id, datos, enlace=None, archivo=None, nombre_archivo=None, tamano=None):
+    """Recibe un enlace o los datos del archivo ya guardado en disco."""
+    conexion = obtener_conexion()
+    cursor = conexion.execute(
+        "INSERT INTO documentos (proyecto_id, titulo, tipo, descripcion, fecha, enlace, archivo, nombre_archivo, "
+        "tamano, subido_por) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (proyecto_id, datos["titulo"].strip(), datos["tipo"], datos.get("descripcion", "").strip(),
+         datos.get("fecha") or None, enlace, archivo, nombre_archivo, tamano, usuario_id),
+    )
+    conexion.commit()
+    return cursor.lastrowid
+
+
+def eliminar_documento(documento_id):
+    conexion = obtener_conexion()
+    conexion.execute("DELETE FROM documentos WHERE id = ?", (documento_id,))
+    conexion.commit()
+
+
+def archivos_de_proyecto(proyecto_id):
+    """Nombres en disco de los archivos subidos al proyecto (para borrarlos con él)."""
+    filas = obtener_conexion().execute(
+        "SELECT archivo FROM documentos WHERE proyecto_id = ? AND archivo IS NOT NULL", (proyecto_id,)
+    ).fetchall()
+    return [fila["archivo"] for fila in filas]
+
+
 if __name__ == "__main__":
     if "--reiniciar" in sys.argv and os.path.exists(RUTA_BD):
         os.remove(RUTA_BD)
@@ -779,4 +1104,5 @@ if __name__ == "__main__":
     print(f"{sembrar(conexion)} usuarios de prueba creados (contraseña: {CONTRASENA_PRUEBA}).")
     print(f"{sembrar_proyectos(conexion)} proyectos de prueba creados.")
     print(f"{sembrar_tareas(conexion)} tareas de prueba creadas.")
+    print(f"{sembrar_riesgos_y_documentos(conexion)} riesgos de prueba creados (con documentos y tarifas).")
     conexion.close()
